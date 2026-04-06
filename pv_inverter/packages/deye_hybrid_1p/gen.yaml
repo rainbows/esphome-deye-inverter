@@ -81,15 +81,42 @@ sensor:
     value_type: S_WORD
     icon: "mdi:engine"
 
+  - platform: modbus_controller
+    modbus_controller_id: ${modbus_controller_id}
+    register_type: holding
+    address: 195
+    name: "Generator Raw Value"
+    id: gen_raw_195
+
 binary_sensor:
   - platform: modbus_controller
     modbus_controller_id: ${modbus_controller_id}
-    name: "Generator Connected Status"
-    id: generator_connected_status
+    name: "Generator Running"
+    id: generator_running
     register_type: holding
     address: 195
-    device_class: running
-    icon: "mdi:power"
+    lambda: |-
+      return (x & 0x0F) == 3;
+
+  - platform: modbus_controller
+    modbus_controller_id: ${modbus_controller_id}
+    name: "Generator Relay Active"
+    id: generator_relay_active
+    register_type: holding
+    address: 195
+    lambda: |-
+      uint8_t status = x & 0x0F;
+      return (status == 1 || status == 3);
+
+  - platform: modbus_controller
+    modbus_controller_id: ${modbus_controller_id}
+    name: "Generator Power ON"
+    id: generator_power_on
+    register_type: holding
+    address: 195
+    lambda: |-
+      return (x & 0x10) != 0;
+
 
 select:
   - platform: modbus_controller
