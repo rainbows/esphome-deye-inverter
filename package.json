@@ -1,0 +1,39 @@
+{
+  "name": "deye-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:api": "tsx watch apps/api/src/server.ts",
+    "dev:web": "vite --config apps/web/vite.config.ts",
+    "build:api": "tsup apps/api/src/server.ts --format esm --target node22 --out-dir dist/api --clean",
+    "build:web": "vite build --config apps/web/vite.config.ts",
+    "build": "npm run build:api && npm run build:web",
+    "test:api": "vitest run --config apps/api/vitest.config.ts",
+    "test:web": "vitest run --config apps/web/vite.config.ts",
+    "test": "npm run test:api && npm run test:web"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.1",
+    "chart.js": "^4.5.1",
+    "fastify": "^5.3.3",
+    "react": "^19.1.0",
+    "react-chartjs-2": "^5.3.1",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/node": "^22.14.1",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^26.1.0",
+    "tsup": "^8.4.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.5",
+    "vitest": "^3.1.1"
+  }
+}

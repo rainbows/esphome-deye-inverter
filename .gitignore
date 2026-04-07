@@ -6,3 +6,7 @@
 /secrets.yaml
 pv-inv-local-test.yaml
 debug.log
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo

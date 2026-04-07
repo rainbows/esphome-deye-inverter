@@ -1,0 +1,158 @@
+import { z } from "zod";
+
+export const deviceStatusSchema = z.enum(["online", "offline", "degraded"]);
+export type DeviceStatus = z.infer<typeof deviceStatusSchema>;
+
+export const commandStatusSchema = z.enum([
+  "pending",
+  "acked",
+  "applied",
+  "rejected",
+  "timed_out",
+  "cancelled",
+  "failed"
+]);
+export type CommandStatus = z.infer<typeof commandStatusSchema>;
+
+export const siteSummarySchema = z.object({
+  siteId: z.string(),
+  tenantId: z.string(),
+  name: z.string(),
+  timezone: z.string(),
+  status: deviceStatusSchema,
+  solarPowerW: z.number(),
+  loadPowerW: z.number(),
+  gridPowerW: z.number(),
+  batteryPowerW: z.number(),
+  batterySocPct: z.number(),
+  alertsOpen: z.number()
+});
+export type SiteSummary = z.infer<typeof siteSummarySchema>;
+
+export const stateMetricSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  unit: z.string().nullable(),
+  kind: z.enum(["number", "boolean", "string"]),
+  value: z.union([z.number(), z.boolean(), z.string()]),
+  quality: z.enum(["good", "stale", "bad"]),
+  updatedAt: z.string()
+});
+export type StateMetric = z.infer<typeof stateMetricSchema>;
+
+export const commandOptionSchema = z.object({
+  value: z.union([z.string(), z.boolean(), z.number()]),
+  label: z.string()
+});
+export type CommandOption = z.infer<typeof commandOptionSchema>;
+
+export const controlDefinitionSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  description: z.string(),
+  input: z.enum(["toggle", "select", "number"]),
+  currentValue: z.union([z.string(), z.boolean(), z.number()]),
+  options: z.array(commandOptionSchema).optional()
+});
+export type ControlDefinition = z.infer<typeof controlDefinitionSchema>;
+
+export const deviceStateSchema = z.object({
+  deviceId: z.string(),
+  siteId: z.string(),
+  profileKey: z.string(),
+  displayName: z.string(),
+  status: deviceStatusSchema,
+  updatedAt: z.string(),
+  metrics: z.array(stateMetricSchema),
+  controls: z.array(controlDefinitionSchema)
+});
+export type DeviceState = z.infer<typeof deviceStateSchema>;
+
+export const seriesPointSchema = z.object({
+  timestamp: z.string(),
+  value: z.number()
+});
+export type SeriesPoint = z.infer<typeof seriesPointSchema>;
+
+export const metricSeriesSchema = z.object({
+  deviceId: z.string(),
+  metricKey: z.string(),
+  label: z.string(),
+  category: z.enum(["flow", "battery", "thermal", "pv"]),
+  unit: z.string().nullable(),
+  points: z.array(seriesPointSchema)
+});
+export type MetricSeries = z.infer<typeof metricSeriesSchema>;
+
+export const historyWindowSchema = z.enum(["1h", "6h", "24h", "7d"]);
+export type HistoryWindow = z.infer<typeof historyWindowSchema>;
+
+export const historyResolutionSchema = z.enum(["5s", "30s", "5m", "1h"]);
+export type HistoryResolution = z.infer<typeof historyResolutionSchema>;
+
+export const historyAnchorDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export type HistoryAnchorDate = z.infer<typeof historyAnchorDateSchema>;
+
+export const historyResponseSchema = z.object({
+  deviceId: z.string(),
+  window: historyWindowSchema,
+  anchorDate: historyAnchorDateSchema,
+  resolution: historyResolutionSchema,
+  series: z.array(metricSeriesSchema)
+});
+export type HistoryResponse = z.infer<typeof historyResponseSchema>;
+
+export const dashboardDeviceSchema = z.object({
+  deviceId: z.string(),
+  label: z.string(),
+  profileKey: z.string(),
+  status: deviceStatusSchema,
+  runningStatus: z.string(),
+  batterySocPct: z.number(),
+  solarPowerW: z.number(),
+  loadPowerW: z.number(),
+  gridPowerW: z.number(),
+  batteryPowerW: z.number(),
+  updatedAt: z.string()
+});
+export type DashboardDevice = z.infer<typeof dashboardDeviceSchema>;
+
+export const dashboardSchema = z.object({
+  site: siteSummarySchema,
+  devices: z.array(dashboardDeviceSchema),
+  highlights: z.array(
+    z.object({
+      title: z.string(),
+      value: z.string(),
+      tone: z.enum(["solar", "battery", "grid", "load", "neutral"])
+    })
+  ),
+  charts: z.array(metricSeriesSchema)
+});
+export type Dashboard = z.infer<typeof dashboardSchema>;
+
+export const createCommandSchema = z.object({
+  kind: z.literal("set_control"),
+  targetKey: z.string(),
+  targetValue: z.union([z.string(), z.boolean(), z.number()]),
+  reason: z.string().min(4).max(280)
+});
+export type CreateCommandInput = z.infer<typeof createCommandSchema>;
+
+export const commandSchema = z.object({
+  commandId: z.string(),
+  deviceId: z.string(),
+  targetKey: z.string(),
+  targetValue: z.union([z.string(), z.boolean(), z.number()]),
+  reason: z.string(),
+  status: commandStatusSchema,
+  requestedAt: z.string(),
+  completedAt: z.string().nullable()
+});
+export type Command = z.infer<typeof commandSchema>;
+
+export const commandListSchema = z.object({
+  deviceId: z.string(),
+  commands: z.array(commandSchema)
+});
+export type CommandList = z.infer<typeof commandListSchema>;

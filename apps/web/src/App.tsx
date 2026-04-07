@@ -1,0 +1,1067 @@
+import { useEffect, useState } from "react";
+import {
+  CategoryScale,
+  Chart as ChartJS,
+  Filler,
+  Legend,
+  LineElement,
+  LinearScale,
+  PointElement,
+  Tooltip
+} from "chart.js";
+import { Line } from "react-chartjs-2";
+
+import type {
+  Command,
+  CreateCommandInput,
+  Dashboard,
+  DeviceState,
+  HistoryAnchorDate,
+  HistoryResolution,
+  HistoryWindow,
+  MetricSeries
+} from "../../../packages/contracts/src/index";
+import { createDeviceCommand, getDashboard, getDeviceCommands, getDeviceState, getHistoricalSeries } from "./api";
+
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler);
+
+const SITE_ID = "site-bangkok-demo";
+const PRIMARY_DEVICE_ID = "deye-gateway-01";
+const DEFAULT_HISTORY_WINDOW: HistoryWindow = "24h";
+const HISTORY_KEYS: Record<MetricSeries["category"], string[]> = {
+  flow: [
+    "production.power_w",
+    "pv.total.power_w",
+    "generator.power_w",
+    "inverter.grid_tied_power_w",
+    "grid.power_w",
+    "battery.power_w",
+    "load.power_w",
+    "battery.soc_pct"
+  ],
+  battery: ["battery.soc_pct", "battery.voltage_v"],
+  thermal: ["inverter.ac_temperature_c", "inverter.dc_temperature_c"],
+  pv: ["pv.1.voltage_v", "pv.2.voltage_v"]
+};
+
+function formatNumber(value: number, unit: string) {
+  return `${Math.round(value).toLocaleString()} ${unit}`;
+}
+
+function todayAnchorDate() {
+  return new Date().toISOString().slice(0, 10) as HistoryAnchorDate;
+}
+
+function formatMetricValue(value: number, unit: string | null) {
+  return value.toLocaleString(undefined, {
+    maximumFractionDigits: unit === "V" || unit === "°C" ? 1 : 0
+  });
+}
+
+function MiniMetricChart({ chart }: { chart: MetricSeries }) {
+  const labels = chart.points.map((point) => point.timestamp);
+  const color = lineColor(chart.category, 0);
+
+  const data = {
+    labels,
+    datasets: [
+      {
+        label: chart.label,
+        data: chart.points.map((point) => point.value),
+        borderColor: color,
+        backgroundColor: `${color}22`,
+        pointRadius: 0,
+        pointHoverRadius: 3,
+        borderWidth: 2.4,
+        tension: 0.28,
+        fill: true
+      }
+    ]
+  };
+
+  const options = {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: {
+      mode: "index" as const,
+      intersect: false
+    },
+    plugins: {
+      legend: {
+        display: false
+      },
+      tooltip: {
+        backgroundColor: "rgba(17, 32, 45, 0.92)",
+        titleColor: "#fff7ed",
+        bodyColor: "#fff7ed",
+        displayColors: false,
+        callbacks: {
+          title(items: Array<{ dataIndex: number }>) {
+            const timestamp = labels[items[0]?.dataIndex ?? 0];
+            return timestamp ? formatTimestamp(timestamp) : "";
+          },
+          label(context: { parsed: { y: number } }) {
+            return `${formatMetricValue(context.parsed.y, chart.unit)}${chart.unit ? ` ${chart.unit}` : ""}`;
+          }
+        }
+      }
+    },
+    scales: {
+      x: {
+        display: false,
+        grid: {
+          display: false
+        },
+        border: {
+          display: false
+        }
+      },
+      y: {
+        display: false,
+        grid: {
+          display: false
+        },
+        border: {
+          display: false
+        }
+      }
+    }
+  };
+
+  return (
+    <div className="mini-chart" data-testid={`mini-chart-${chart.metricKey}`}>
+      <Line data={data} options={options} />
+    </div>
+  );
+}
+
+function categoryTitle(category: MetricSeries["category"]) {
+  switch (category) {
+    case "flow":
+      return "Solar production, grid flow, and load trends";
+    case "battery":
+      return "Battery state of charge and voltage";
+    case "thermal":
+      return "Inverter temperature history";
+    case "pv":
+      return "PV string voltage history";
+  }
+}
+
+function ChartCard({ chart }: { chart: MetricSeries }) {
+  const values = chart.points.map((point) => point.value);
+  const latestValue = values.at(-1) ?? 0;
+  const minValue = Math.min(...values);
+  const maxValue = Math.max(...values);
+
+  return (
+    <article className={`chart-card chart-${chart.category}`}>
+      <div className="chart-meta">
+        <div>
+          <strong>{chart.label}</strong>
+          <p>{chart.metricKey}</p>
+        </div>
+        <span>
+          {formatMetricValue(latestValue, chart.unit)}
+          {chart.unit ? ` ${chart.unit}` : ""}
+        </span>
+      </div>
+      <MiniMetricChart chart={chart} />
+      <div className="chart-stats">
+        <span>
+          Min {minValue.toLocaleString(undefined, { maximumFractionDigits: 1 })}
+          {chart.unit ? ` ${chart.unit}` : ""}
+        </span>
+        <span>
+          Max {maxValue.toLocaleString(undefined, { maximumFractionDigits: 1 })}
+          {chart.unit ? ` ${chart.unit}` : ""}
+        </span>
+      </div>
+    </article>
+  );
+}
+
+function formatTimestamp(timestamp: string) {
+  return new Intl.DateTimeFormat("en-GB", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date(timestamp));
+}
+
+function formatProfileDate(timestamp: string) {
+  return new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  })
+    .format(new Date(timestamp))
+    .replace(/-/g, "/");
+}
+
+function formatPowerProfileTick(timestamp: string, window: HistoryWindow) {
+  const date = new Date(timestamp);
+
+  if (window === "7d") {
+    return new Intl.DateTimeFormat("en-GB", {
+      month: "short",
+      day: "numeric"
+    }).format(date);
+  }
+
+  return new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).format(date);
+}
+
+function lineColor(category: MetricSeries["category"], index: number) {
+  const palette: Record<MetricSeries["category"], string[]> = {
+    flow: ["#f0a202", "#2c7fb8", "#dd614a"],
+    battery: ["#2f9e44", "#0b7285", "#7a5af8"],
+    thermal: ["#e8590c", "#c2255c", "#862e9c"],
+    pv: ["#1971c2", "#0ca678", "#f08c00"]
+  };
+
+  return palette[category][index % palette[category].length];
+}
+
+const POWER_PROFILE_SERIES = [
+  { key: "production.power_w", label: "Production", color: "#34c26a", yAxisID: "power" as const },
+  { key: "pv.total.power_w", label: "PV", color: "#db71ff", yAxisID: "power" as const },
+  { key: "generator.power_w", label: "Generator", color: "#0f7e8a", yAxisID: "power" as const },
+  { key: "inverter.grid_tied_power_w", label: "Grid-tied Inverter Power", color: "#f68026", yAxisID: "power" as const },
+  { key: "grid.power_w", label: "Grid", color: "#6b63ff", yAxisID: "power" as const },
+  { key: "battery.power_w", label: "Battery", color: "#2186f4", yAxisID: "power" as const },
+  { key: "load.power_w", label: "Consumption", color: "#ffb51f", yAxisID: "power" as const },
+  { key: "battery.soc_pct", label: "SOC", color: "#3566d6", yAxisID: "soc" as const }
+] as const;
+
+function ExportIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="button-icon">
+      <path
+        d="M10 3v8m0-8 3 3m-3-3L7 6M4 12.5v2A1.5 1.5 0 0 0 5.5 16h9a1.5 1.5 0 0 0 1.5-1.5v-2"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
+}
+
+function CalendarIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="button-icon">
+      <path
+        d="M6 2.8v2.1M14 2.8v2.1M3.8 7.2h12.4M5.6 4.4h8.8A1.8 1.8 0 0 1 16.2 6v9a1.8 1.8 0 0 1-1.8 1.8H5.6A1.8 1.8 0 0 1 3.8 15V6a1.8 1.8 0 0 1 1.8-1.6Z"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.7"
+      />
+    </svg>
+  );
+}
+
+function ComparisonChart({
+  category,
+  charts
+}: {
+  category: MetricSeries["category"];
+  charts: MetricSeries[];
+}) {
+  const labels = charts[0]?.points.map((point) => formatTimestamp(point.timestamp)) ?? [];
+  const units = Array.from(new Set(charts.map((chart) => chart.unit ?? "value")));
+  const axisIds = new Map(units.map((unit, index) => [unit, `axis-${index}`]));
+
+  const datasets = charts.map((chart, index) => ({
+    label: chart.label,
+    data: chart.points.map((point) => point.value),
+    borderColor: lineColor(category, index),
+    backgroundColor: `${lineColor(category, index)}22`,
+    pointRadius: 0,
+    pointHoverRadius: 5,
+    pointHoverBorderWidth: 2,
+    borderWidth: 3,
+    tension: 0.28,
+    fill: false,
+    unit: chart.unit ?? "",
+    yAxisID: axisIds.get(chart.unit ?? "value")
+  })) as Array<{
+    label: string;
+    data: number[];
+    borderColor: string;
+    backgroundColor: string;
+    pointRadius: number;
+    pointHoverRadius: number;
+    pointHoverBorderWidth: number;
+    borderWidth: number;
+    tension: number;
+    fill: boolean;
+    unit: string;
+    yAxisID: string | undefined;
+  }>;
+
+  const scales = Object.fromEntries(
+    units.map((unit, index) => [
+      axisIds.get(unit ?? "value") ?? `axis-${index}`,
+      {
+        type: "linear",
+        display: true,
+        position: index % 2 === 0 ? "left" : "right",
+        grid: {
+          color: index === 0 ? "rgba(20, 62, 86, 0.08)" : "rgba(20, 62, 86, 0)"
+        },
+        ticks: {
+          color: "#60707f"
+        },
+        title: {
+          display: true,
+          text: unit === "value" ? "Value" : unit,
+          color: "#385062"
+        }
+      }
+    ])
+  );
+
+  const data = {
+    labels,
+    datasets
+  };
+
+  const options = {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: {
+      mode: "index" as const,
+      intersect: false
+    },
+    plugins: {
+      legend: {
+        position: "top" as const,
+        labels: {
+          usePointStyle: true,
+          color: "#153345",
+          padding: 18
+        }
+      },
+      tooltip: {
+        backgroundColor: "rgba(17, 32, 45, 0.92)",
+        titleColor: "#fff7ed",
+        bodyColor: "#fff7ed",
+        padding: 14,
+        displayColors: true,
+        callbacks: {
+          label(context: { dataset: { label?: string; unit?: string }; parsed: { y: number } }) {
+            const unit = context.dataset.unit ?? "";
+            const value = context.parsed.y;
+            const formatted = value.toLocaleString(undefined, {
+              maximumFractionDigits: unit === "V" || unit === "°C" ? 1 : 0
+            });
+            return `${context.dataset.label ?? ""}: ${formatted} ${unit}`;
+          }
+        }
+      }
+    },
+    scales: {
+      x: {
+        ticks: {
+          color: "#60707f",
+          maxTicksLimit: 8
+        },
+        grid: {
+          color: "rgba(20, 62, 86, 0.04)"
+        }
+      },
+      ...scales
+    }
+  };
+
+  return (
+    <div className="compare-wrap">
+      <div className="compare-header">
+        <div>
+          <p className="eyebrow compare-eyebrow">Interactive Compare</p>
+          <h3>Chart.js multi-line comparison</h3>
+        </div>
+        <span className="compare-note">Built-in legend toggle, shared tooltip, and hover tracking are now powered by Chart.js.</span>
+      </div>
+
+      <div className="compare-chart-shell" data-testid="chartjs-shell">
+        <Line data={data} options={options} />
+      </div>
+    </div>
+  );
+}
+
+function downloadCsv(filename: string, content: string) {
+  const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function PowerProfileChart({
+  charts,
+  window,
+  resolution,
+  anchorDate,
+  onSelectDate
+}: {
+  charts: MetricSeries[];
+  window: HistoryWindow;
+  resolution: HistoryResolution;
+  anchorDate: HistoryAnchorDate;
+  onSelectDate: (nextDate: HistoryAnchorDate) => void;
+}) {
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [draftDate, setDraftDate] = useState(anchorDate);
+  const chartMap = new Map(charts.map((chart) => [chart.metricKey, chart]));
+  const timestamps = charts[0]?.points.map((point) => point.timestamp) ?? [];
+  const activeSeries = POWER_PROFILE_SERIES.map((series) => ({
+    ...series,
+    chart: chartMap.get(series.key)
+  })).filter((entry) => entry.chart);
+
+  const data = {
+    labels: timestamps,
+    datasets: activeSeries.map((entry) => ({
+      label: entry.label,
+      data:
+        entry.yAxisID === "soc"
+          ? entry.chart?.points.map((point) => point.value) ?? []
+          : entry.chart?.points.map((point) => Number((point.value / 1000).toFixed(2))) ?? [],
+      borderColor: entry.color,
+      backgroundColor: `${entry.color}22`,
+      yAxisID: entry.yAxisID,
+      borderWidth: entry.yAxisID === "soc" ? 3.5 : 2.5,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+      pointHoverBorderWidth: 2,
+      tension: 0.18
+    }))
+  };
+
+  const options = {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: {
+      mode: "index" as const,
+      intersect: false
+    },
+    plugins: {
+      legend: {
+        display: false
+      },
+      tooltip: {
+        backgroundColor: "rgba(17, 32, 45, 0.94)",
+        titleColor: "#fff7ed",
+        bodyColor: "#fff7ed",
+        padding: 14,
+        displayColors: true,
+        callbacks: {
+          title(items: Array<{ dataIndex: number }>) {
+            const timestamp = timestamps[items[0]?.dataIndex ?? 0];
+            if (!timestamp) {
+              return "";
+            }
+
+            return new Intl.DateTimeFormat("en-GB", {
+              year: "numeric",
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false
+            }).format(new Date(timestamp));
+          },
+          label(context: { dataset: { label?: string; yAxisID?: string }; parsed: { y: number } }) {
+            const suffix = context.dataset.yAxisID === "soc" ? "%" : "kW";
+            return `${context.dataset.label ?? ""}: ${context.parsed.y.toLocaleString(undefined, {
+              maximumFractionDigits: suffix === "%" ? 0 : 2
+            })} ${suffix}`;
+          }
+        }
+      }
+    },
+    scales: {
+      x: {
+        ticks: {
+          color: "#707682",
+          maxTicksLimit: window === "24h" ? 9 : window === "7d" ? 7 : 10,
+          callback(_value: string | number, index: number) {
+            const timestamp = timestamps[index];
+            return timestamp ? formatPowerProfileTick(timestamp, window) : "";
+          }
+        },
+        grid: {
+          display: false
+        },
+        border: {
+          display: false
+        }
+      },
+      power: {
+        type: "linear" as const,
+        position: "left" as const,
+        min: -12,
+        max: 12,
+        ticks: {
+          color: "#707682",
+          stepSize: 6,
+          callback(value: string | number) {
+            return Number(value).toLocaleString();
+          }
+        },
+        title: {
+          display: true,
+          text: "kW",
+          align: "start" as const,
+          color: "#6b717b",
+          font: {
+            size: 14,
+            weight: 600
+          }
+        },
+        grid: {
+          color: "rgba(18, 33, 48, 0.14)"
+        },
+        border: {
+          display: false
+        }
+      },
+      soc: {
+        type: "linear" as const,
+        position: "right" as const,
+        min: 0,
+        max: 100,
+        ticks: {
+          color: "#707682",
+          stepSize: 25,
+          callback(value: string | number) {
+            return Number(value).toLocaleString();
+          }
+        },
+        title: {
+          display: true,
+          text: "%",
+          align: "start" as const,
+          color: "#6b717b",
+          font: {
+            size: 14,
+            weight: 600
+          }
+        },
+        grid: {
+          drawOnChartArea: false
+        },
+        border: {
+          display: false
+        }
+      }
+    }
+  };
+
+  const displayDate = formatProfileDate(anchorDate);
+
+  useEffect(() => {
+    setDraftDate(anchorDate);
+  }, [anchorDate]);
+
+  function handleExport() {
+    const header = ["timestamp", ...activeSeries.map((series) => series.label)];
+    const rows = (charts[0]?.points ?? []).map((point, index) => {
+      const values = activeSeries.map((series) => {
+        const sample = series.chart?.points[index]?.value ?? "";
+        return series.yAxisID === "soc" ? sample : Number((Number(sample) / 1000).toFixed(2));
+      });
+
+      return [point.timestamp, ...values];
+    });
+
+    const csv = [header.join(","), ...rows.map((row) => row.join(","))].join("\n");
+    downloadCsv(`power-profile-${displayDate}.csv`, csv);
+  }
+
+  function handleApplyDate() {
+    onSelectDate(draftDate);
+    setDatePickerOpen(false);
+  }
+
+  return (
+    <section className="power-profile-card">
+      <div className="power-profile-header">
+        <h3>Power Profile</h3>
+        <div className="power-profile-actions">
+          <button className="export-button" type="button" onClick={handleExport}>
+            <ExportIcon />
+            Export
+          </button>
+          <div className="date-picker-shell">
+            <button
+              type="button"
+              className="date-pill date-pill-button"
+              aria-label="Choose date"
+              aria-expanded={datePickerOpen}
+              onClick={() => setDatePickerOpen((current) => !current)}
+            >
+              <span className="date-label">{displayDate}</span>
+              <span className="date-pill-icon">
+                <CalendarIcon />
+              </span>
+            </button>
+
+            {datePickerOpen ? (
+              <div className="date-popover" role="dialog" aria-label="Date picker">
+                <label className="date-popover-label">
+                  <span>Select date</span>
+                  <input type="date" value={draftDate} max={todayAnchorDate()} onChange={(event) => setDraftDate(event.target.value as HistoryAnchorDate)} />
+                </label>
+                <div className="date-popover-actions">
+                  <button type="button" className="chip" onClick={() => setDraftDate(todayAnchorDate())}>
+                    Today
+                  </button>
+                  <button type="button" className="chip" onClick={() => setDatePickerOpen(false)}>
+                    Cancel
+                  </button>
+                  <button type="button" className="chip chip-active" onClick={handleApplyDate}>
+                    Apply
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      <div className="power-profile-legend">
+        {activeSeries.map((series) => (
+          <span key={series.key} className="power-legend-item">
+            <span className="legend-dot" style={{ backgroundColor: series.color }} aria-hidden="true" />
+            {series.label}
+          </span>
+        ))}
+      </div>
+
+      <p className="power-profile-caption">
+        {window} window · {resolution} primary samples
+      </p>
+
+      <div className="power-profile-chart" data-testid="power-profile-chart">
+        <Line data={data} options={options} />
+      </div>
+    </section>
+  );
+}
+
+function PowerFlow({
+  solarPowerW,
+  loadPowerW,
+  gridPowerW,
+  batteryPowerW
+}: {
+  solarPowerW: number;
+  loadPowerW: number;
+  gridPowerW: number;
+  batteryPowerW: number;
+}) {
+  return (
+    <div className="power-flow">
+      <div className="power-node solar">
+        <span>PV</span>
+        <strong>{formatNumber(solarPowerW, "W")}</strong>
+      </div>
+      <div className="power-link" />
+      <div className="power-node core">
+        <span>Inverter</span>
+        <strong>Live</strong>
+      </div>
+      <div className="power-link" />
+      <div className="power-node load">
+        <span>Load</span>
+        <strong>{formatNumber(loadPowerW, "W")}</strong>
+      </div>
+      <div className="power-column">
+        <div className="power-node battery">
+          <span>Battery</span>
+          <strong>{formatNumber(batteryPowerW, "W")}</strong>
+        </div>
+        <div className="power-node grid">
+          <span>Grid</span>
+          <strong>{formatNumber(gridPowerW, "W")}</strong>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HistoryExplorer({
+  category,
+  window,
+  resolution,
+  anchorDate,
+  charts,
+  loading,
+  onCategoryChange,
+  onSelectDate
+}: {
+  category: MetricSeries["category"];
+  window: HistoryWindow;
+  resolution: HistoryResolution;
+  anchorDate: HistoryAnchorDate;
+  charts: MetricSeries[];
+  loading: boolean;
+  onCategoryChange: (nextCategory: MetricSeries["category"]) => void;
+  onSelectDate: (nextDate: HistoryAnchorDate) => void;
+}) {
+  return (
+    <section className="panel history-panel">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">Historical Explorer</p>
+          <h2>{categoryTitle(category)}</h2>
+        </div>
+        <span className="history-caption">{window} window · {resolution} samples</span>
+      </div>
+
+      <div className="history-toolbar">
+        <div className="history-tabs">
+          {(["flow", "battery", "thermal", "pv"] as const).map((candidate) => (
+            <button
+              key={candidate}
+              className={candidate === category ? "history-tab history-tab-active" : "history-tab"}
+              onClick={() => onCategoryChange(candidate)}
+            >
+              {candidate === "flow" ? "Power" : candidate === "battery" ? "Battery" : candidate === "thermal" ? "Temperature" : "PV"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <p className="history-copy">
+        Inspired by installer-first solar dashboards, this explorer keeps live operations and deep historical diagnostics on the
+        same screen so you can move from anomaly detection to root-cause analysis quickly. The primary workflow is now a daily
+        view, so operators can jump straight to a specific day and inspect the full production profile.
+      </p>
+
+      {loading ? <div className="history-loading">Refreshing historical telemetry…</div> : null}
+
+      {!loading && category === "flow" && charts.length > 0 ? (
+        <PowerProfileChart
+          charts={charts}
+          window={window}
+          resolution={resolution}
+          anchorDate={anchorDate}
+          onSelectDate={onSelectDate}
+        />
+      ) : null}
+      {!loading && category !== "flow" && charts.length > 0 ? <ComparisonChart category={category} charts={charts} /> : null}
+
+      <div className="chart-grid">
+        {charts.map((chart) => (
+          <ChartCard key={`${chart.metricKey}-${window}`} chart={chart} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ControlPanel({
+  state,
+  commands,
+  onCreateCommand
+}: {
+  state: DeviceState;
+  commands: Command[];
+  onCreateCommand: (input: CreateCommandInput) => Promise<void>;
+}) {
+  const [reason, setReason] = useState("Operator request from fleet dashboard");
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  async function handleToggle(controlKey: string, currentValue: boolean) {
+    setBusyKey(controlKey);
+    try {
+      await onCreateCommand({
+        kind: "set_control",
+        targetKey: controlKey,
+        targetValue: !currentValue,
+        reason
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSelect(controlKey: string, nextValue: string) {
+    setBusyKey(controlKey);
+    try {
+      await onCreateCommand({
+        kind: "set_control",
+        targetKey: controlKey,
+        targetValue: nextValue,
+        reason
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">Command Center</p>
+          <h2>Live inverter controls</h2>
+        </div>
+      </div>
+
+      <label className="reason-field">
+        <span>Audit reason</span>
+        <input value={reason} onChange={(event) => setReason(event.target.value)} />
+      </label>
+
+      <div className="control-list">
+        {state.controls.map((control) => (
+          <article className="control-card" key={control.key}>
+            <div>
+              <h3>{control.label}</h3>
+              <p>{control.description}</p>
+            </div>
+
+            {control.input === "toggle" ? (
+              <button
+                className="toggle-button"
+                onClick={() => handleToggle(control.key, Boolean(control.currentValue))}
+                disabled={busyKey === control.key}
+              >
+                {Boolean(control.currentValue) ? "Enabled" : "Disabled"}
+              </button>
+            ) : (
+              <div className="select-actions">
+                {control.options?.map((option) => (
+                  <button
+                    key={String(option.value)}
+                    className={option.value === control.currentValue ? "chip chip-active" : "chip"}
+                    onClick={() => handleSelect(control.key, String(option.value))}
+                    disabled={busyKey === control.key}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </article>
+        ))}
+      </div>
+
+      <div className="command-history">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">Audit Trail</p>
+            <h3>Recent commands</h3>
+          </div>
+        </div>
+        <ul className="history-list">
+          {commands.length === 0 ? <li>No commands sent yet.</li> : null}
+          {commands.map((command) => (
+            <li key={command.commandId}>
+              <strong>{command.targetKey}</strong>
+              <span>{String(command.targetValue)}</span>
+              <em>{command.reason}</em>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+export function App() {
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [deviceState, setDeviceState] = useState<DeviceState | null>(null);
+  const [commands, setCommands] = useState<Command[]>([]);
+  const [historyCharts, setHistoryCharts] = useState<MetricSeries[]>([]);
+  const [historyAnchorDate, setHistoryAnchorDate] = useState<HistoryAnchorDate>(todayAnchorDate);
+  const [historyCategory, setHistoryCategory] = useState<MetricSeries["category"]>("flow");
+  const [historyResolution, setHistoryResolution] = useState<HistoryResolution>("5m");
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const historyWindow = DEFAULT_HISTORY_WINDOW;
+
+  async function reload() {
+    const [nextDashboard, nextDeviceState, nextCommands] = await Promise.all([
+      getDashboard(SITE_ID),
+      getDeviceState(PRIMARY_DEVICE_ID),
+      getDeviceCommands(PRIMARY_DEVICE_ID)
+    ]);
+
+    setDashboard(nextDashboard);
+    setDeviceState(nextDeviceState);
+    setCommands(nextCommands.commands);
+  }
+
+  async function reloadHistory(category: MetricSeries["category"], window: HistoryWindow, anchorDate: HistoryAnchorDate) {
+    setHistoryLoading(true);
+
+    try {
+      const payload = await getHistoricalSeries(PRIMARY_DEVICE_ID, HISTORY_KEYS[category], window, anchorDate);
+      setHistoryCharts(payload.series);
+      setHistoryResolution(payload.resolution);
+      setHistoryAnchorDate(payload.anchorDate);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    reload()
+      .catch((nextError) => {
+        setError(nextError instanceof Error ? nextError.message : "Unknown error");
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    reloadHistory(historyCategory, historyWindow, historyAnchorDate).catch((nextError) => {
+      setError(nextError instanceof Error ? nextError.message : "Unknown error");
+    });
+  }, [historyAnchorDate, historyCategory, historyWindow]);
+
+  async function handleCreateCommand(input: CreateCommandInput) {
+    await createDeviceCommand(PRIMARY_DEVICE_ID, input);
+    await reload();
+    await reloadHistory(historyCategory, historyWindow, historyAnchorDate);
+  }
+
+  if (loading) {
+    return <main className="shell loading">Loading fleet dashboard…</main>;
+  }
+
+  if (error || !dashboard || !deviceState) {
+    return <main className="shell error">Failed to load dashboard: {error ?? "Unknown error"}</main>;
+  }
+
+  return (
+    <main className="shell">
+      <section className="hero">
+        <div className="hero-copy">
+          <p className="eyebrow">Standalone Service Dashboard</p>
+          <h1>{dashboard.site.name}</h1>
+          <p className="hero-text">
+            Borrowing the best ideas from installer-grade solar monitoring tools, this interface keeps real-time operations, fleet
+            context, and historical telemetry on one screen with a sharper visual hierarchy.
+          </p>
+        </div>
+        <div className="hero-grid">
+          {dashboard.highlights.map((highlight) => (
+            <article key={highlight.title} className={`stat-card tone-${highlight.tone}`}>
+              <span>{highlight.title}</span>
+              <strong>{highlight.value}</strong>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section className="layout">
+        <section className="panel overview-panel">
+          <div className="panel-header">
+            <div>
+              <p className="eyebrow">Site Power Flow</p>
+              <h2>Realtime energy posture</h2>
+            </div>
+            <span className={`status-badge status-${dashboard.site.status}`}>{dashboard.site.status}</span>
+          </div>
+
+          <PowerFlow
+            solarPowerW={dashboard.site.solarPowerW}
+            loadPowerW={dashboard.site.loadPowerW}
+            gridPowerW={dashboard.site.gridPowerW}
+            batteryPowerW={dashboard.site.batteryPowerW}
+          />
+        </section>
+
+        <section className="panel chart-panel">
+          <div className="panel-header">
+            <div>
+              <p className="eyebrow">Primary Device</p>
+              <h2>{deviceState.displayName}</h2>
+            </div>
+            <span className={`status-badge status-${deviceState.status}`}>{deviceState.status}</span>
+          </div>
+
+          <p className="chart-description">
+            Fast live cards for field support, with canonical metrics from the inverter layer surfaced in language that works for
+            both installers and owners.
+          </p>
+
+          <div className="metric-grid">
+            {deviceState.metrics.slice(0, 8).map((metric) => (
+              <article className="metric-card" key={metric.key}>
+                <span>{metric.label}</span>
+                <strong>
+                  {typeof metric.value === "number" ? metric.value.toLocaleString() : String(metric.value)}
+                  {metric.unit ? ` ${metric.unit}` : ""}
+                </strong>
+              </article>
+            ))}
+          </div>
+        </section>
+      </section>
+
+      <section className="device-strip">
+        {dashboard.devices.map((device) => (
+          <article className="device-card" key={device.deviceId}>
+            <div className="device-card-header">
+              <div>
+                <p>{device.label}</p>
+                <small>{device.profileKey}</small>
+              </div>
+              <span className={`status-dot status-${device.status}`}>{device.status}</span>
+            </div>
+            <dl>
+              <div>
+                <dt>Battery</dt>
+                <dd>{device.batterySocPct}%</dd>
+              </div>
+              <div>
+                <dt>PV</dt>
+                <dd>{formatNumber(device.solarPowerW, "W")}</dd>
+              </div>
+              <div>
+                <dt>Load</dt>
+                <dd>{formatNumber(device.loadPowerW, "W")}</dd>
+              </div>
+            </dl>
+          </article>
+        ))}
+      </section>
+
+      <HistoryExplorer
+        category={historyCategory}
+        window={historyWindow}
+        resolution={historyResolution}
+        anchorDate={historyAnchorDate}
+        charts={historyCharts}
+        loading={historyLoading}
+        onCategoryChange={setHistoryCategory}
+        onSelectDate={setHistoryAnchorDate}
+      />
+
+      <ControlPanel state={deviceState} commands={commands} onCreateCommand={handleCreateCommand} />
+    </main>
+  );
+}

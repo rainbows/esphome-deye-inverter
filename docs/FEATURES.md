@@ -70,3 +70,13 @@ The system includes comprehensive safety mechanisms:
 - Battery charging/discharging cycles
 - Grid import/export statistics
 - System efficiency calculations
+
+## Standalone Platform Roadmap
+
+For the standalone web service architecture, the platform should additionally support:
+
+- Historical graphs for solar production, grid import/export, and load consumption
+- Historical graphs for inverter temperatures, PV string voltages, battery SoC, and related telemetry
+- A single-screen historical explorer with category tabs and selectable time windows for faster diagnosis
+- A dedicated `Power Profile` daily chart with dual-axis kW/% rendering, CSV export, and combined PV/grid/battery/load/SoC visibility on one screen
+- All chart surfaces in the standalone web app should use `Chart.js`, including compact metric cards and detailed historical views, to keep interaction behavior consistent

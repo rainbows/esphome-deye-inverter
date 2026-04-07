@@ -32,6 +32,7 @@ Installation & Presentation: https://youtu.be/iJjsA_MzmnE [PL]
 - **[Installation Guide](docs/INSTALLATION.md)**: Hardware requirements, wiring diagrams, and step-by-step installation instructions.
 - **[Configuration](docs/CONFIGURATION.md)**: Configuration options, parameters, and update instructions.
 - **[Troubleshooting](docs/TROUBLESHOOTING.md)**: Common issues and solutions.
+- **[Platform Architecture](docs/architecture/README.md)**: Production-ready edge-to-cloud architecture, MQTT contracts, API blueprint, and database schema for a standalone service.
 - **[Contributing](docs/CONTRIBUTING.md)**: Guidelines for contributing to the project.
 
 ## 🎨 Home Assistant Visualization Examples
