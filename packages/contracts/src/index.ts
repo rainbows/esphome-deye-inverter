@@ -156,3 +156,33 @@ export const commandListSchema = z.object({
   commands: z.array(commandSchema)
 });
 export type CommandList = z.infer<typeof commandListSchema>;
+
+export const telemetryMetricInputSchema = z.object({
+  key: z.string(),
+  label: z.string().optional(),
+  unit: z.string().nullable().optional(),
+  kind: z.enum(["number", "boolean", "string"]).optional(),
+  value: z.union([z.number(), z.boolean(), z.string()]),
+  quality: z.enum(["good", "stale", "bad"]).default("good"),
+  sampledAt: z.string().optional()
+});
+export type TelemetryMetricInput = z.infer<typeof telemetryMetricInputSchema>;
+
+export const telemetryIngestSchema = z.object({
+  messageId: z.string().optional(),
+  sentAt: z.string(),
+  sampleWindowMs: z.number().int().positive().optional(),
+  seq: z.number().int().nonnegative().optional(),
+  profileKey: z.string().optional(),
+  firmwareVersion: z.string().optional(),
+  metrics: z.array(telemetryMetricInputSchema).min(1)
+});
+export type TelemetryIngestInput = z.infer<typeof telemetryIngestSchema>;
+
+export const telemetryIngestResultSchema = z.object({
+  deviceId: z.string(),
+  acceptedMetrics: z.number().int().nonnegative(),
+  storedSeries: z.number().int().nonnegative(),
+  updatedAt: z.string()
+});
+export type TelemetryIngestResult = z.infer<typeof telemetryIngestResultSchema>;

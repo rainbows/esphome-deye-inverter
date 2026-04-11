@@ -54,6 +54,9 @@ erDiagram
 ## Telemetry Storage
 
 - `telemetry_raw`: append-only metric samples, ideal for short retention and replay
+- `telemetry_samples`: current local prototype table for append-only per-metric raw ingest from devices
+- `telemetry_rollup_1m`: one-minute aggregates maintained during ingest for short-to-medium range queries
+- `telemetry_rollup_15m`: fifteen-minute aggregates maintained during ingest for long-range queries
 - `telemetry_1m`: one-minute aggregates for dashboard charts
 - `telemetry_15m`: long-term aggregates for reporting
 - `device_last_state`: fast lookup table for current dashboard state
@@ -77,6 +80,9 @@ erDiagram
 ## Indexing Strategy
 
 - `telemetry_raw(device_id, metric_key, time desc)`
+- `telemetry_samples(device_id, metric_key, sample_time desc)`
+- `telemetry_rollup_1m(device_id, metric_key, bucket_time desc)`
+- `telemetry_rollup_15m(device_id, metric_key, bucket_time desc)`
 - `telemetry_1m(device_id, metric_key, bucket desc)`
 - `telemetry_15m(device_id, metric_key, bucket desc)`
 - `device_last_state(device_id, metric_key)`
@@ -90,6 +96,8 @@ erDiagram
 - current device cards and power-flow screens should read from `device_last_state`
 - charts and reports should read from rollup tables
 - raw telemetry should be used for backfills, debugging, and replay
+- the current prototype stores incoming ESP32 samples in `telemetry_samples` before Timescale rollups are added
+- the current prototype also maintains `telemetry_rollup_1m` and `telemetry_rollup_15m` during ingest so API queries can begin moving to aggregated production reads
 
 ## Metric Modeling
 

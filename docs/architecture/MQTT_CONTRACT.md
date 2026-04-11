@@ -124,6 +124,13 @@ Payload:
 }
 ```
 
+Current implementation bridge:
+
+- the repository now includes `POST /v1/devices/{deviceId}/telemetry` as an HTTP ingest path for ESP32 firmware and local bridge services
+- a broker worker can map the MQTT `metrics` object into the HTTP/API array form without changing metric keys
+- this lets the backend persist raw telemetry now while MQTT broker wiring is still being completed
+- `apps/api/src/mqtt-worker.ts` now implements that bridge locally by subscribing to `pv/v1/+/+/+/telemetry/raw`
+
 ## State Snapshot Payload
 
 Topic:

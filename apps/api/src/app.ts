@@ -1,14 +1,23 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 
-import { createCommandSchema, historyAnchorDateSchema, historyWindowSchema } from "../../../packages/contracts/src/index";
+import { createCommandSchema, historyAnchorDateSchema, historyWindowSchema, telemetryIngestSchema } from "../../../packages/contracts/src/index";
+import { type DatabaseOptions } from "./data/database";
 import { createAppStore } from "./data/store";
 
-export function createApp() {
+type CreateAppOptions = {
+  database?: DatabaseOptions;
+};
+
+export async function createApp(options: CreateAppOptions = {}) {
   const app = Fastify({ logger: false });
-  const store = createAppStore();
+  const store = await createAppStore(options.database);
 
   app.register(cors, { origin: true });
+
+  app.addHook("onClose", async () => {
+    await store.close();
+  });
 
   app.get("/health", async () => ({
     status: "ok",
@@ -17,7 +26,7 @@ export function createApp() {
 
   app.get("/v1/sites/:siteId/dashboard", async (request, reply) => {
     const { siteId } = request.params as { siteId: string };
-    const dashboard = store.listSiteDashboard(siteId);
+    const dashboard = await store.listSiteDashboard(siteId);
 
     if (!dashboard) {
       return reply.code(404).send({ message: "Site not found" });
@@ -28,7 +37,7 @@ export function createApp() {
 
   app.get("/v1/sites/:siteId/devices", async (request, reply) => {
     const { siteId } = request.params as { siteId: string };
-    const devices = store.listSiteDevices(siteId);
+    const devices = await store.listSiteDevices(siteId);
 
     if (!devices) {
       return reply.code(404).send({ message: "Site not found" });
@@ -39,7 +48,7 @@ export function createApp() {
 
   app.get("/v1/devices/:deviceId/state", async (request, reply) => {
     const { deviceId } = request.params as { deviceId: string };
-    const deviceState = store.getDeviceState(deviceId);
+    const deviceState = await store.getDeviceState(deviceId);
 
     if (!deviceState) {
       return reply.code(404).send({ message: "Device not found" });
@@ -50,13 +59,33 @@ export function createApp() {
 
   app.get("/v1/devices/:deviceId/metrics/:metricKey/series", async (request, reply) => {
     const { deviceId, metricKey } = request.params as { deviceId: string; metricKey: string };
-    const series = store.getMetricSeries(deviceId, metricKey);
+    const series = await store.getMetricSeries(deviceId, metricKey);
 
     if (!series) {
       return reply.code(404).send({ message: "Metric series not found" });
     }
 
     return series;
+  });
+
+  app.post("/v1/devices/:deviceId/telemetry", async (request, reply) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const parsed = telemetryIngestSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      return reply.code(400).send({
+        message: "Invalid telemetry payload",
+        issues: parsed.error.issues
+      });
+    }
+
+    const result = await store.ingestTelemetry(deviceId, parsed.data);
+
+    if (!result) {
+      return reply.code(404).send({ message: "Device not found" });
+    }
+
+    return reply.code(202).send(result);
   });
 
   app.get("/v1/devices/:deviceId/metrics/history", async (request, reply) => {
@@ -80,7 +109,7 @@ export function createApp() {
           .filter(Boolean)
       : null;
 
-    const result = store.getHistoricalSeries(deviceId, keys, parsedWindow.data, parsedDate.data);
+    const result = await store.getHistoricalSeries(deviceId, keys, parsedWindow.data, parsedDate.data);
 
     if (!result) {
       return reply.code(404).send({ message: "Device not found" });
@@ -91,7 +120,7 @@ export function createApp() {
 
   app.get("/v1/devices/:deviceId/commands", async (request, reply) => {
     const { deviceId } = request.params as { deviceId: string };
-    const commands = store.listCommands(deviceId);
+    const commands = await store.listCommands(deviceId);
 
     if (!commands) {
       return reply.code(404).send({ message: "Device not found" });
@@ -112,7 +141,7 @@ export function createApp() {
     }
 
     try {
-      const command = store.createCommand(deviceId, parsed.data);
+      const command = await store.createCommand(deviceId, parsed.data);
 
       if (!command) {
         return reply.code(404).send({ message: "Device not found" });

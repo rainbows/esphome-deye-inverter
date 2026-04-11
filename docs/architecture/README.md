@@ -176,6 +176,33 @@ The web dashboard should expose these through:
 - staging: single Kubernetes cluster with managed Postgres and object storage
 - production: Kubernetes with separate node pools for API, broker, and background workers
 
+## Current Local Runtime
+
+The repository now includes a runnable Postgres-backed API prototype for local development.
+
+- `docker-compose.yml` starts a local PostgreSQL 16 server on `127.0.0.1:5432`
+- `docker-compose.yml` also includes an EMQX broker on `127.0.0.1:1883` with the dashboard on `127.0.0.1:18083`
+- the API defaults to `postgresql://postgres:postgres@127.0.0.1:5432/deye_platform`
+- `DATABASE_MODE=postgres` uses the real database server, while `DATABASE_MODE=memory` is kept as a fallback for machines that do not have Docker running yet
+- startup runs lightweight SQL migrations automatically
+- migrations are now version-tracked in `schema_migrations`
+- the first boot seeds a demo tenant, site, devices, current state, controls, and recent chart data
+- historical chart rows are materialized on demand the first time a device/date/window is queried
+- `POST /v1/devices/{deviceId}/telemetry` already persists raw telemetry into the local database as the first ingest path for ESP32 firmware
+- `apps/api/src/mqtt-worker.ts` now subscribes to `pv/v1/+/+/+/telemetry/raw` and maps broker messages into the same ingest store path
+- numeric telemetry updates `1m` and `15m` rollup tables so longer history windows can query aggregated data from the production path
+- API tests still use an isolated in-memory Postgres adapter via `pg-mem`
+
+Useful commands:
+
+- `npm run db:up`
+- `npm run broker:up`
+- `npm run infra:up`
+- `npm run dev:api`
+- `npm run dev:mqtt`
+- `npm run dev:web`
+- `npm test`
+
 ## Companion Specs
 
 - [MQTT Contract](./MQTT_CONTRACT.md)

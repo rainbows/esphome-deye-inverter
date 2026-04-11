@@ -35,6 +35,21 @@ Installation & Presentation: https://youtu.be/iJjsA_MzmnE [PL]
 - **[Platform Architecture](docs/architecture/README.md)**: Production-ready edge-to-cloud architecture, MQTT contracts, API blueprint, and database schema for a standalone service.
 - **[Contributing](docs/CONTRIBUTING.md)**: Guidelines for contributing to the project.
 
+## 🧪 Standalone Platform Dev Runtime
+
+This repository now also contains a standalone web + API prototype backed by a real PostgreSQL server for local development.
+
+- start the database: `npm run db:up`
+- start the broker: `npm run broker:up`
+- start both services: `npm run infra:up`
+- start the API: `npm run dev:api`
+- start the MQTT consumer: `npm run dev:mqtt`
+- start the web UI: `npm run dev:web`
+- `DATABASE_MODE=postgres` is the default runtime, and `DATABASE_MODE=memory` remains available as a fallback if Docker is not running yet
+- default database URL: `postgresql://postgres:postgres@127.0.0.1:5432/deye_platform`
+- default MQTT URL: `mqtt://127.0.0.1:1883`
+- copy settings from [.env.example](.env.example) if you want to override connection details
+
 ## 🎨 Home Assistant Visualization Examples
 
 The integration works seamlessly with the **[Sunsynk Power Flow Card](https://github.com/slipx06/sunsynk-power-flow-card)** by [slipx06](https://github.com/slipx06), providing an elegant visualization of energy flow in your photovoltaic system. Below are example card configurations available for 3-phase inverters:

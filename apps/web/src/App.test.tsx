@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-chartjs-2", () => ({
@@ -237,7 +237,7 @@ describe("App", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText("Bangkok Pilot Fleet")).toBeInTheDocument();
+      expect(screen.getAllByText("Bangkok Pilot Fleet").length).toBeGreaterThan(0);
     });
 
     expect(screen.getByText("Live inverter controls")).toBeInTheDocument();
@@ -290,5 +290,24 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.getByText("Battery state of charge and voltage")).toBeInTheDocument();
     });
+  });
+
+  it("lets the user choose which power profile series are visible", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Power Profile")).toBeInTheDocument();
+    });
+
+    const powerProfileChart = within(screen.getAllByTestId("power-profile-chart")[0]).getByTestId("chartjs-line");
+    expect(powerProfileChart).toHaveTextContent("PV");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Toggle PV series" })[0]);
+
+    await waitFor(() => {
+      expect(within(screen.getAllByTestId("power-profile-chart")[0]).getByTestId("chartjs-line")).not.toHaveTextContent("PV");
+    });
+
+    expect(screen.getByText(/3\/4 series visible/i)).toBeInTheDocument();
   });
 });

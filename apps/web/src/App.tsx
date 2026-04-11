@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CategoryScale,
   Chart as ChartJS,
@@ -46,6 +46,15 @@ const HISTORY_KEYS: Record<MetricSeries["category"], string[]> = {
 
 function formatNumber(value: number, unit: string) {
   return `${Math.round(value).toLocaleString()} ${unit}`;
+}
+
+function formatKw(value: number) {
+  return `${(value / 1000).toFixed(2)} kW`;
+}
+
+function formatSignedKw(value: number) {
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${(value / 1000).toFixed(2)} kW`;
 }
 
 function todayAnchorDate() {
@@ -146,6 +155,245 @@ function categoryTitle(category: MetricSeries["category"]) {
     case "pv":
       return "PV string voltage history";
   }
+}
+
+function BrandMark() {
+  return (
+    <div className="brand-mark" aria-hidden="true">
+      <span />
+      <span />
+      <span />
+      <span />
+    </div>
+  );
+}
+
+function SolarArrayIllustration() {
+  return (
+    <div className="solar-array-illustration" aria-hidden="true">
+      <div className="solar-array-grid">
+        {Array.from({ length: 12 }, (_, index) => (
+          <span key={index} className="solar-cell" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SiteSummaryCard({ dashboard }: { dashboard: Dashboard }) {
+  const solarKw = dashboard.site.solarPowerW / 1000;
+  const loadKw = dashboard.site.loadPowerW / 1000;
+  const gridKw = dashboard.site.gridPowerW / 1000;
+
+  return (
+    <section className="panel summary-card">
+      <div className="summary-brand">
+        <div className="summary-logo">
+          <BrandMark />
+          <strong>SunPulse Ops</strong>
+        </div>
+        <button type="button" className="ghost-icon-button" aria-label="Open summary options">
+          ...
+        </button>
+      </div>
+
+      <p className="summary-kicker">Performance Monitoring</p>
+
+      <div className="summary-heading">
+        <div>
+          <h2>{dashboard.site.name}</h2>
+          <p>Installer-first solar command center</p>
+        </div>
+        <span className={`status-badge status-${dashboard.site.status}`}>{dashboard.site.status}</span>
+      </div>
+
+      <div className="summary-metrics">
+        <div>
+          <span>Total Charging</span>
+          <strong>{solarKw.toFixed(2)}</strong>
+          <small>PV available now</small>
+        </div>
+        <div>
+          <span>Power Usage</span>
+          <strong>{loadKw.toFixed(2)}</strong>
+          <small>Live load consumption</small>
+        </div>
+        <div>
+          <span>Grid Exchange</span>
+          <strong>{gridKw.toFixed(2)}</strong>
+          <small>{gridKw < 0 ? "Exporting to grid" : "Importing from grid"}</small>
+        </div>
+      </div>
+
+      <div className="summary-visual">
+        <SolarArrayIllustration />
+      </div>
+
+      <div className="summary-strip">
+        <div>
+          <span>Total Charging</span>
+          <strong>{formatKw(dashboard.site.solarPowerW)}</strong>
+        </div>
+        <div>
+          <span>Battery Fleet</span>
+          <strong>{dashboard.site.batterySocPct}%</strong>
+        </div>
+        <div>
+          <span>Yield</span>
+          <strong>{formatKw(Math.max(dashboard.site.solarPowerW - dashboard.site.loadPowerW, 0))}</strong>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function MonitoringHeroCard({ dashboard }: { dashboard: Dashboard }) {
+  return (
+    <section className="panel monitor-card">
+      <div className="monitor-topbar">
+        <div className="monitor-tabs" aria-label="Section navigation">
+          <button type="button" className="monitor-tab monitor-tab-active">
+            Overview
+          </button>
+          <button type="button" className="monitor-tab">
+            Production
+          </button>
+          <button type="button" className="monitor-tab">
+            Monitoring
+          </button>
+          <button type="button" className="monitor-tab">
+            Settings
+          </button>
+        </div>
+        <div className="monitor-avatar">RS</div>
+      </div>
+
+      <div className="monitor-scene">
+        <div className="weather-card">
+          <p>Weather today</p>
+          <strong>28°C</strong>
+          <span>Clear operating window</span>
+          <div className="weather-mini-grid">
+            <div>
+              <span>Solar</span>
+              <strong>{formatKw(dashboard.site.solarPowerW)}</strong>
+            </div>
+            <div>
+              <span>Load</span>
+              <strong>{formatKw(dashboard.site.loadPowerW)}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="scene-house">
+          <div className="scene-roof">
+            <span className="scene-panel scene-panel-large" />
+            <span className="scene-panel" />
+            <span className="scene-panel" />
+          </div>
+          <div className="scene-home-body">
+            <div className="scene-window" />
+            <div className="scene-window" />
+          </div>
+          <div className="scene-battery">
+            <span className="scene-battery-core" />
+          </div>
+          <div className="scene-link scene-link-a" />
+          <div className="scene-link scene-link-b" />
+          <div className="scene-link scene-link-c" />
+        </div>
+
+        <div className="monitor-pill-stack">
+          <span className="monitor-pill">PV {formatKw(dashboard.site.solarPowerW)}</span>
+          <span className="monitor-pill">Load {formatKw(dashboard.site.loadPowerW)}</span>
+          <span className="monitor-pill">Battery {formatSignedKw(dashboard.site.batteryPowerW)}</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function LiveBalanceCard({ dashboard }: { dashboard: Dashboard }) {
+  const produced = Number((dashboard.site.solarPowerW / 1000).toFixed(1));
+  const consumed = Number((dashboard.site.loadPowerW / 1000).toFixed(1));
+  const battery = Number((Math.abs(dashboard.site.batteryPowerW) / 1000).toFixed(1));
+  const difference = Number((produced + battery - consumed).toFixed(1));
+  const gaugeValue = Math.min(Math.max(((difference + 10) / 20) * 100, 10), 90);
+
+  return (
+    <section className="panel balance-card">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow balance-eyebrow">Net Energy Balance</p>
+          <h2>Live energy balance</h2>
+        </div>
+      </div>
+
+      <div className="balance-layout">
+        <div className="balance-metric balance-metric-left">
+          <strong>{produced} kWh</strong>
+          <span>Produced</span>
+        </div>
+
+        <div
+          className="balance-gauge"
+          style={{ ["--balance-fill" as "--balance-fill"]: `${gaugeValue}%` }}
+          aria-label="Net energy balance gauge"
+        >
+          <div className="balance-gauge-inner">
+            <strong>{difference} kWh</strong>
+            <span>The difference between production and usage</span>
+          </div>
+        </div>
+
+        <div className="balance-metric balance-metric-right">
+          <strong>{consumed} kWh</strong>
+          <span>Consumed</span>
+        </div>
+      </div>
+
+      <div className="balance-footer">
+        <div>
+          <span>Battery support</span>
+          <strong>{battery} kWh</strong>
+        </div>
+        <button type="button" className="ghost-link-button">
+          More details
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function DeviceOverviewCard({ state }: { state: DeviceState }) {
+  return (
+    <section className="panel chart-panel device-health-card">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow device-eyebrow">Primary Device</p>
+          <h2>{state.displayName}</h2>
+        </div>
+        <span className={`status-badge status-${state.status}`}>{state.status}</span>
+      </div>
+
+      <p className="chart-description">
+        Fast live cards for field support, with canonical metrics from the inverter layer surfaced in language that works for both
+        installers and owners.
+      </p>
+
+      <div className="metric-grid">
+        {state.metrics.slice(0, 8).map((metric) => (
+          <article className="metric-card" key={metric.key}>
+            <span>{metric.label}</span>
+            <strong>
+              {typeof metric.value === "number" ? metric.value.toLocaleString() : String(metric.value)}
+              {metric.unit ? ` ${metric.unit}` : ""}
+            </strong>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function ChartCard({ chart }: { chart: MetricSeries }) {
@@ -428,11 +676,20 @@ function PowerProfileChart({
   const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [draftDate, setDraftDate] = useState(anchorDate);
   const chartMap = new Map(charts.map((chart) => [chart.metricKey, chart]));
+  const [visibleSeriesKeys, setVisibleSeriesKeys] = useState<string[]>([]);
   const timestamps = charts[0]?.points.map((point) => point.timestamp) ?? [];
-  const activeSeries = POWER_PROFILE_SERIES.map((series) => ({
-    ...series,
-    chart: chartMap.get(series.key)
-  })).filter((entry) => entry.chart);
+  const availableSeries = useMemo(
+    () =>
+      POWER_PROFILE_SERIES.map((series) => ({
+        ...series,
+        chart: chartMap.get(series.key)
+      })).filter((entry) => entry.chart),
+    [charts]
+  );
+  const activeSeries =
+    visibleSeriesKeys.length > 0
+      ? availableSeries.filter((entry) => visibleSeriesKeys.includes(entry.key))
+      : availableSeries;
 
   const data = {
     labels: timestamps,
@@ -579,6 +836,26 @@ function PowerProfileChart({
     setDraftDate(anchorDate);
   }, [anchorDate]);
 
+  useEffect(() => {
+    setVisibleSeriesKeys((current) => {
+      const availableKeys = availableSeries.map((series) => series.key);
+
+      if (current.length === 0) {
+        return availableKeys;
+      }
+
+      const filtered = current.filter((key) => availableKeys.includes(key));
+      return filtered.length > 0 ? filtered : availableKeys;
+    });
+  }, [availableSeries]);
+
+  function handleToggleSeries(key: string) {
+    setVisibleSeriesKeys((current) => {
+      const next = current.includes(key) ? current.filter((candidate) => candidate !== key) : [...current, key];
+      return next.length > 0 ? next : current;
+    });
+  }
+
   function handleExport() {
     const header = ["timestamp", ...activeSeries.map((series) => series.label)];
     const rows = (charts[0]?.points ?? []).map((point, index) => {
@@ -646,16 +923,23 @@ function PowerProfileChart({
       </div>
 
       <div className="power-profile-legend">
-        {activeSeries.map((series) => (
-          <span key={series.key} className="power-legend-item">
+        {availableSeries.map((series) => (
+          <button
+            key={series.key}
+            type="button"
+            className={visibleSeriesKeys.includes(series.key) ? "power-legend-item power-legend-item-active" : "power-legend-item"}
+            aria-pressed={visibleSeriesKeys.includes(series.key)}
+            aria-label={`Toggle ${series.label} series`}
+            onClick={() => handleToggleSeries(series.key)}
+          >
             <span className="legend-dot" style={{ backgroundColor: series.color }} aria-hidden="true" />
             {series.label}
-          </span>
+          </button>
         ))}
       </div>
 
       <p className="power-profile-caption">
-        {window} window · {resolution} primary samples
+        {window} window · {resolution} primary samples · {activeSeries.length}/{availableSeries.length} series visible
       </p>
 
       <div className="power-profile-chart" data-testid="power-profile-chart">
@@ -956,112 +1240,100 @@ export function App() {
   }
 
   return (
-    <main className="shell">
-      <section className="hero">
-        <div className="hero-copy">
-          <p className="eyebrow">Standalone Service Dashboard</p>
-          <h1>{dashboard.site.name}</h1>
-          <p className="hero-text">
-            Borrowing the best ideas from installer-grade solar monitoring tools, this interface keeps real-time operations, fleet
-            context, and historical telemetry on one screen with a sharper visual hierarchy.
-          </p>
-        </div>
-        <div className="hero-grid">
-          {dashboard.highlights.map((highlight) => (
-            <article key={highlight.title} className={`stat-card tone-${highlight.tone}`}>
-              <span>{highlight.title}</span>
-              <strong>{highlight.value}</strong>
-            </article>
-          ))}
-        </div>
-      </section>
+    <main className="shell shell-dashboard">
+      <div className="ambient-orb ambient-orb-a" aria-hidden="true" />
+      <div className="ambient-orb ambient-orb-b" aria-hidden="true" />
 
-      <section className="layout">
-        <section className="panel overview-panel">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">Site Power Flow</p>
-              <h2>Realtime energy posture</h2>
-            </div>
-            <span className={`status-badge status-${dashboard.site.status}`}>{dashboard.site.status}</span>
+      <section className="dashboard-frame">
+        <header className="dashboard-topbar">
+          <div>
+            <p className="eyebrow shell-eyebrow">Standalone Service Dashboard</p>
+            <h1>{dashboard.site.name}</h1>
           </div>
-
-          <PowerFlow
-            solarPowerW={dashboard.site.solarPowerW}
-            loadPowerW={dashboard.site.loadPowerW}
-            gridPowerW={dashboard.site.gridPowerW}
-            batteryPowerW={dashboard.site.batteryPowerW}
-          />
-        </section>
-
-        <section className="panel chart-panel">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">Primary Device</p>
-              <h2>{deviceState.displayName}</h2>
-            </div>
-            <span className={`status-badge status-${deviceState.status}`}>{deviceState.status}</span>
-          </div>
-
-          <p className="chart-description">
-            Fast live cards for field support, with canonical metrics from the inverter layer surfaced in language that works for
-            both installers and owners.
-          </p>
-
-          <div className="metric-grid">
-            {deviceState.metrics.slice(0, 8).map((metric) => (
-              <article className="metric-card" key={metric.key}>
-                <span>{metric.label}</span>
-                <strong>
-                  {typeof metric.value === "number" ? metric.value.toLocaleString() : String(metric.value)}
-                  {metric.unit ? ` ${metric.unit}` : ""}
-                </strong>
+          <div className="hero-grid">
+            {dashboard.highlights.map((highlight) => (
+              <article key={highlight.title} className={`stat-card tone-${highlight.tone}`}>
+                <span>{highlight.title}</span>
+                <strong>{highlight.value}</strong>
               </article>
             ))}
           </div>
+        </header>
+
+        <section className="dashboard-grid dashboard-grid-hero">
+          <SiteSummaryCard dashboard={dashboard} />
+          <MonitoringHeroCard dashboard={dashboard} />
+        </section>
+
+        <section className="dashboard-grid dashboard-grid-main">
+          <div className="dashboard-column dashboard-column-left">
+            <section className="panel overview-panel">
+              <div className="panel-header">
+                <div>
+                  <p className="eyebrow summary-eyebrow">Site Power Flow</p>
+                  <h2>Realtime energy posture</h2>
+                </div>
+                <span className={`status-badge status-${dashboard.site.status}`}>{dashboard.site.status}</span>
+              </div>
+
+              <PowerFlow
+                solarPowerW={dashboard.site.solarPowerW}
+                loadPowerW={dashboard.site.loadPowerW}
+                gridPowerW={dashboard.site.gridPowerW}
+                batteryPowerW={dashboard.site.batteryPowerW}
+              />
+            </section>
+
+            <LiveBalanceCard dashboard={dashboard} />
+
+            <section className="device-strip">
+              {dashboard.devices.map((device) => (
+                <article className="device-card" key={device.deviceId}>
+                  <div className="device-card-header">
+                    <div>
+                      <p>{device.label}</p>
+                      <small>{device.profileKey}</small>
+                    </div>
+                    <span className={`status-dot status-${device.status}`}>{device.status}</span>
+                  </div>
+                  <dl>
+                    <div>
+                      <dt>Battery</dt>
+                      <dd>{device.batterySocPct}%</dd>
+                    </div>
+                    <div>
+                      <dt>PV</dt>
+                      <dd>{formatNumber(device.solarPowerW, "W")}</dd>
+                    </div>
+                    <div>
+                      <dt>Load</dt>
+                      <dd>{formatNumber(device.loadPowerW, "W")}</dd>
+                    </div>
+                  </dl>
+                </article>
+              ))}
+            </section>
+          </div>
+
+          <div className="dashboard-column dashboard-column-right">
+            <HistoryExplorer
+              category={historyCategory}
+              window={historyWindow}
+              resolution={historyResolution}
+              anchorDate={historyAnchorDate}
+              charts={historyCharts}
+              loading={historyLoading}
+              onCategoryChange={setHistoryCategory}
+              onSelectDate={setHistoryAnchorDate}
+            />
+
+            <section className="dashboard-bottom-grid">
+              <DeviceOverviewCard state={deviceState} />
+              <ControlPanel state={deviceState} commands={commands} onCreateCommand={handleCreateCommand} />
+            </section>
+          </div>
         </section>
       </section>
-
-      <section className="device-strip">
-        {dashboard.devices.map((device) => (
-          <article className="device-card" key={device.deviceId}>
-            <div className="device-card-header">
-              <div>
-                <p>{device.label}</p>
-                <small>{device.profileKey}</small>
-              </div>
-              <span className={`status-dot status-${device.status}`}>{device.status}</span>
-            </div>
-            <dl>
-              <div>
-                <dt>Battery</dt>
-                <dd>{device.batterySocPct}%</dd>
-              </div>
-              <div>
-                <dt>PV</dt>
-                <dd>{formatNumber(device.solarPowerW, "W")}</dd>
-              </div>
-              <div>
-                <dt>Load</dt>
-                <dd>{formatNumber(device.loadPowerW, "W")}</dd>
-              </div>
-            </dl>
-          </article>
-        ))}
-      </section>
-
-      <HistoryExplorer
-        category={historyCategory}
-        window={historyWindow}
-        resolution={historyResolution}
-        anchorDate={historyAnchorDate}
-        charts={historyCharts}
-        loading={historyLoading}
-        onCategoryChange={setHistoryCategory}
-        onSelectDate={setHistoryAnchorDate}
-      />
-
-      <ControlPanel state={deviceState} commands={commands} onCreateCommand={handleCreateCommand} />
     </main>
   );
 }

@@ -4,7 +4,7 @@ import { createApp } from "../src/app";
 
 describe("API", () => {
   it("returns the dashboard for the seeded site", async () => {
-    const app = createApp();
+    const app = await createApp({ database: { mode: "memory" } });
     const response = await app.inject({
       method: "GET",
       url: "/v1/sites/site-bangkok-demo/dashboard"
@@ -19,7 +19,7 @@ describe("API", () => {
   });
 
   it("creates a command and updates the device state", async () => {
-    const app = createApp();
+    const app = await createApp({ database: { mode: "memory" } });
     const commandResponse = await app.inject({
       method: "POST",
       url: "/v1/devices/deye-gateway-01/commands",
@@ -49,7 +49,7 @@ describe("API", () => {
   });
 
   it("returns historical telemetry for selected metrics", async () => {
-    const app = createApp();
+    const app = await createApp({ database: { mode: "memory" } });
     const response = await app.inject({
       method: "GET",
       url: "/v1/devices/deye-gateway-01/metrics/history?keys=pv.total.power_w,grid.power_w&window=24h&date=2026-04-06"
@@ -61,6 +61,67 @@ describe("API", () => {
     expect(payload.anchorDate).toBe("2026-04-06");
     expect(payload.series).toHaveLength(2);
     expect(payload.series[0].metricKey).toBe("pv.total.power_w");
+
+    await app.close();
+  });
+
+  it("ingests telemetry and updates state plus raw history", async () => {
+    const app = await createApp({ database: { mode: "memory" } });
+    const sentAt = "2026-04-11T05:55:00.000Z";
+    const ingestResponse = await app.inject({
+      method: "POST",
+      url: "/v1/devices/deye-gateway-01/telemetry",
+      payload: {
+        messageId: "msg-telemetry-001",
+        sentAt,
+        sampleWindowMs: 5000,
+        seq: 42,
+        metrics: [
+          {
+            key: "grid.power_w",
+            label: "Grid Power",
+            unit: "W",
+            kind: "number",
+            value: -910,
+            quality: "good"
+          },
+          {
+            key: "battery.soc_pct",
+            label: "Battery SoC",
+            unit: "%",
+            kind: "number",
+            value: 83,
+            quality: "good"
+          }
+        ]
+      }
+    });
+
+    expect(ingestResponse.statusCode).toBe(202);
+    expect(ingestResponse.json().acceptedMetrics).toBe(2);
+
+    const stateResponse = await app.inject({
+      method: "GET",
+      url: "/v1/devices/deye-gateway-01/state"
+    });
+
+    expect(stateResponse.statusCode).toBe(200);
+    const statePayload = stateResponse.json();
+    const gridMetric = statePayload.metrics.find((item: { key: string }) => item.key === "grid.power_w");
+    const socMetric = statePayload.metrics.find((item: { key: string }) => item.key === "battery.soc_pct");
+    expect(gridMetric.value).toBe(-910);
+    expect(socMetric.value).toBe(83);
+
+    const historyResponse = await app.inject({
+      method: "GET",
+      url: "/v1/devices/deye-gateway-01/metrics/history?keys=grid.power_w,battery.soc_pct&window=24h&date=2026-04-11"
+    });
+
+    expect(historyResponse.statusCode).toBe(200);
+    const historyPayload = historyResponse.json();
+    expect(historyPayload.series).toHaveLength(2);
+    const lastGridPoint = historyPayload.series[0].points.at(-1);
+    expect(lastGridPoint.value).toBe(-910);
 
     await app.close();
   });

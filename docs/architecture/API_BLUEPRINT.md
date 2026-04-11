@@ -97,6 +97,7 @@ This document defines the external and internal service responsibilities for the
 
 ### Telemetry
 
+- `POST /v1/devices/{deviceId}/telemetry`
 - `GET /v1/devices/{deviceId}/state`
 - `GET /v1/devices/{deviceId}/metrics`
 - `GET /v1/devices/{deviceId}/metrics/{metricKey}/series`
@@ -206,6 +207,57 @@ Response:
 ```
 
 The frontend `Power Profile` date navigator should drive the `date` query parameter directly so operators can page through daily history without changing routes or reloading the full dashboard.
+
+## Example Telemetry Ingest
+
+`POST /v1/devices/{deviceId}/telemetry`
+
+```json
+{
+  "messageId": "msg-telemetry-001",
+  "sentAt": "2026-04-11T05:55:00Z",
+  "sampleWindowMs": 5000,
+  "seq": 42,
+  "metrics": [
+    {
+      "key": "grid.power_w",
+      "label": "Grid Power",
+      "unit": "W",
+      "kind": "number",
+      "value": -910,
+      "quality": "good"
+    },
+    {
+      "key": "battery.soc_pct",
+      "label": "Battery SoC",
+      "unit": "%",
+      "kind": "number",
+      "value": 83,
+      "quality": "good"
+    }
+  ]
+}
+```
+
+Response:
+
+```json
+{
+  "deviceId": "deye-gateway-01",
+  "acceptedMetrics": 2,
+  "storedSeries": 2,
+  "updatedAt": "2026-04-11T05:55:00Z"
+}
+```
+
+Current implementation notes:
+
+- this route is the first production-style ingest bridge for ESP32 devices before the broker path is wired end-to-end
+- each accepted metric updates current state in `device_metrics`
+- numeric metrics append raw rows to `telemetry_samples`
+- numeric metrics also update `metric_recent_points` so charts reflect newly ingested values immediately
+- numeric metrics also update `telemetry_rollup_1m` and `telemetry_rollup_15m`
+- historical queries prefer real ingested samples when they exist for the requested device/date/window
 
 ## Safety Expectations
 

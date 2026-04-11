@@ -1,617 +1,1400 @@
-import {
-  type Command,
-  type CreateCommandInput,
-  type Dashboard,
-  type DeviceState,
-  type HistoryAnchorDate,
-  type HistoryResolution,
-  type HistoryWindow,
-  type MetricSeries
+import type {
+  Command,
+  ControlDefinition,
+  CreateCommandInput,
+  Dashboard,
+  DeviceState,
+  HistoryAnchorDate,
+  HistoryResponse,
+  HistoryWindow,
+  MetricSeries,
+  StateMetric,
+  TelemetryIngestInput,
+  TelemetryIngestResult
 } from "../../../../packages/contracts/src/index";
+import { buildDemoSiteSeed, buildHistorySeriesForDevice, HISTORY_RESOLUTION_LABEL } from "./demo-data";
+import { createDatabase, type Database, type DatabaseOptions, type QueryResultRow } from "./database";
 
 type ControlValue = string | boolean | number;
 
-type ControlState = {
-  key: string;
-  value: ControlValue;
-};
-
-type DeviceRecord = {
-  deviceId: string;
-  siteId: string;
-  profileKey: string;
-  displayName: string;
-  runningStatus: string;
-  status: "online" | "offline" | "degraded";
-  updatedAt: string;
-  controlState: Record<string, ControlValue>;
-  state: DeviceState;
-  series: MetricSeries[];
-  commands: Command[];
-};
-
-type SiteRecord = {
-  tenantId: string;
-  siteId: string;
-  name: string;
-  timezone: string;
-  devices: DeviceRecord[];
-};
-
-export type AppStore = ReturnType<typeof createAppStore>;
-
-const now = new Date();
 const HISTORY_WINDOW_MINUTES: Record<HistoryWindow, number> = {
   "1h": 60,
   "6h": 360,
   "24h": 1440,
   "7d": 10080
 };
-const HISTORY_RESOLUTION_SECONDS: Record<HistoryWindow, number> = {
-  "1h": 5,
-  "6h": 30,
-  "24h": 300,
-  "7d": 3600
+
+const RECENT_POINT_RETENTION_HOURS = 48;
+
+type MetricRow = QueryResultRow & {
+  device_id: string;
+  metric_key: string;
+  label: string;
+  unit: string | null;
+  kind: StateMetric["kind"];
+  value_num: number | null;
+  value_bool: boolean | null;
+  value_text: string | null;
+  quality: StateMetric["quality"];
+  updated_at: string;
 };
-const HISTORY_RESOLUTION_LABEL: Record<HistoryWindow, HistoryResolution> = {
-  "1h": "5s",
-  "6h": "30s",
-  "24h": "5m",
-  "7d": "1h"
+
+type ControlRow = QueryResultRow & {
+  device_id: string;
+  control_key: string;
+  label: string;
+  description: string;
+  input_kind: ControlDefinition["input"];
+  current_value_type: "number" | "boolean" | "string";
+  current_value_num: number | null;
+  current_value_bool: boolean | null;
+  current_value_text: string | null;
+  options_json: string | null;
 };
-const POWER_PROFILE_METRIC_KEYS = new Set([
-  "production.power_w",
-  "pv.total.power_w",
-  "generator.power_w",
-  "inverter.grid_tied_power_w",
-  "grid.power_w",
-  "battery.power_w",
-  "load.power_w",
-  "battery.soc_pct"
-]);
 
-function isoMinutesAgo(minutesAgo: number) {
-  return new Date(now.getTime() - minutesAgo * 60_000).toISOString();
-}
+type DeviceRow = QueryResultRow & {
+  device_id: string;
+  site_id: string;
+  profile_key: string;
+  display_name: string;
+  running_status: string;
+  status: DeviceState["status"];
+  updated_at: string;
+};
 
-function anchorDateToEndOfDay(anchorDate: HistoryAnchorDate) {
-  return new Date(`${anchorDate}T23:55:00.000Z`);
-}
+type SiteRow = QueryResultRow & {
+  site_id: string;
+  tenant_id: string;
+  name: string;
+  timezone: string;
+};
 
-function buildSeries(
-  deviceId: string,
-  metricKey: string,
-  label: string,
-  category: MetricSeries["category"],
-  unit: string | null,
-  values: number[]
-): MetricSeries {
-  const points = values.map((value, index) => ({
-    timestamp: isoMinutesAgo(values.length - index),
-    value
-  }));
+type SeriesMetaRow = QueryResultRow & {
+  device_id: string;
+  metric_key: string;
+  label: string;
+  category: MetricSeries["category"];
+  unit: string | null;
+};
+
+type SeriesPointRow = SeriesMetaRow & {
+  point_time: string;
+  value: number;
+};
+
+type RollupPointRow = SeriesMetaRow & {
+  point_time: string;
+  avg_value: number;
+};
+
+type CommandRow = QueryResultRow & {
+  command_id: string;
+  device_id: string;
+  target_key: string;
+  target_value_type: "number" | "boolean" | "string";
+  target_value_num: number | null;
+  target_value_bool: boolean | null;
+  target_value_text: string | null;
+  reason: string;
+  status: Command["status"];
+  requested_at: string;
+  completed_at: string | null;
+};
+
+function serializeValue(value: ControlValue) {
+  if (typeof value === "number") {
+    return {
+      valueType: "number" as const,
+      valueNum: value,
+      valueBool: null,
+      valueText: null
+    };
+  }
+
+  if (typeof value === "boolean") {
+    return {
+      valueType: "boolean" as const,
+      valueNum: null,
+      valueBool: value,
+      valueText: null
+    };
+  }
 
   return {
-    deviceId,
-    metricKey,
-    label,
-    category,
-    unit,
-    points
+    valueType: "string" as const,
+    valueNum: null,
+    valueBool: null,
+    valueText: value
   };
 }
 
-function interpolateValues(values: number[], targetCount: number) {
-  if (values.length === 0) {
+function deserializeValue(row: {
+  current_value_type?: string;
+  current_value_num?: number | null;
+  current_value_bool?: boolean | null;
+  current_value_text?: string | null;
+  target_value_type?: string;
+  target_value_num?: number | null;
+  target_value_bool?: boolean | null;
+  target_value_text?: string | null;
+  kind?: StateMetric["kind"];
+  value_num?: number | null;
+  value_bool?: boolean | null;
+  value_text?: string | null;
+}): ControlValue {
+  const valueType = row.current_value_type ?? row.target_value_type ?? row.kind;
+
+  switch (valueType) {
+    case "number":
+      return Number(row.current_value_num ?? row.target_value_num ?? row.value_num ?? 0);
+    case "boolean":
+      return Boolean(row.current_value_bool ?? row.target_value_bool ?? row.value_bool ?? false);
+    default:
+      return String(row.current_value_text ?? row.target_value_text ?? row.value_text ?? "");
+  }
+}
+
+function toMetric(row: MetricRow): StateMetric {
+  return {
+    key: row.metric_key,
+    label: row.label,
+    unit: row.unit,
+    kind: row.kind,
+    value: deserializeValue(row),
+    quality: row.quality,
+    updatedAt: new Date(row.updated_at).toISOString()
+  };
+}
+
+function toControl(row: ControlRow): ControlDefinition {
+  return {
+    key: row.control_key,
+    label: row.label,
+    description: row.description,
+    input: row.input_kind,
+    currentValue: deserializeValue(row),
+    options: row.options_json ? (JSON.parse(row.options_json) as ControlDefinition["options"]) : undefined
+  };
+}
+
+function toCommand(row: CommandRow): Command {
+  return {
+    commandId: row.command_id,
+    deviceId: row.device_id,
+    targetKey: row.target_key,
+    targetValue: deserializeValue(row),
+    reason: row.reason,
+    status: row.status,
+    requestedAt: new Date(row.requested_at).toISOString(),
+    completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+  };
+}
+
+function buildMetricMap(metrics: StateMetric[]) {
+  return new Map(metrics.map((metric) => [metric.key, metric]));
+}
+
+function metricNumber(metrics: Map<string, StateMetric>, key: string) {
+  const metric = metrics.get(key);
+  return typeof metric?.value === "number" ? metric.value : 0;
+}
+
+function metricString(metrics: Map<string, StateMetric>, key: string) {
+  const metric = metrics.get(key);
+  return typeof metric?.value === "string" ? metric.value : "";
+}
+
+function groupSeries(rows: SeriesPointRow[]) {
+  const grouped = new Map<string, MetricSeries>();
+
+  for (const row of rows) {
+    const existing = grouped.get(row.metric_key);
+
+    if (existing) {
+      existing.points.push({
+        timestamp: new Date(row.point_time).toISOString(),
+        value: Number(row.value)
+      });
+      continue;
+    }
+
+    grouped.set(row.metric_key, {
+      deviceId: row.device_id,
+      metricKey: row.metric_key,
+      label: row.label,
+      category: row.category,
+      unit: row.unit,
+      points: [
+        {
+          timestamp: new Date(row.point_time).toISOString(),
+          value: Number(row.value)
+        }
+      ]
+    });
+  }
+
+  return Array.from(grouped.values());
+}
+
+function inferMetricKind(value: ControlValue): StateMetric["kind"] {
+  if (typeof value === "number") {
+    return "number";
+  }
+
+  if (typeof value === "boolean") {
+    return "boolean";
+  }
+
+  return "string";
+}
+
+function inferMetricCategory(metricKey: string): MetricSeries["category"] {
+  if (metricKey.startsWith("inverter.") && metricKey.includes("temperature")) {
+    return "thermal";
+  }
+
+  if (metricKey.startsWith("battery.")) {
+    return "battery";
+  }
+
+  if (metricKey.startsWith("pv.") && metricKey.includes("voltage")) {
+    return "pv";
+  }
+
+  return "flow";
+}
+
+function formatMetricLabel(metricKey: string) {
+  return metricKey
+    .split(".")
+    .map((segment) => {
+      if (/^\d+$/.test(segment)) {
+        return segment;
+      }
+
+      return segment
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (char) => char.toUpperCase());
+    })
+    .join(" ");
+}
+
+function historyRange(anchorDate: HistoryAnchorDate, window: HistoryWindow) {
+  const end = new Date(`${anchorDate}T23:55:00.000Z`);
+  const start = new Date(end.getTime() - HISTORY_WINDOW_MINUTES[window] * 60_000);
+
+  return { start, end };
+}
+
+function toBucketTime(timestamp: string, bucketMinutes: number) {
+  const time = new Date(timestamp).getTime();
+  const bucketMs = bucketMinutes * 60_000;
+  return new Date(Math.floor(time / bucketMs) * bucketMs).toISOString();
+}
+
+async function seedDatabase(database: Database) {
+  const existingSiteResult = await database.pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM sites");
+
+  if (Number(existingSiteResult.rows[0]?.count ?? "0") > 0) {
+    return;
+  }
+
+  const seed = buildDemoSiteSeed();
+
+  await database.pool.query(
+    `
+      INSERT INTO sites (site_id, tenant_id, name, timezone)
+      VALUES ($1, $2, $3, $4)
+    `,
+    [seed.siteId, seed.tenantId, seed.name, seed.timezone]
+  );
+
+  for (const device of seed.devices) {
+    await database.pool.query(
+      `
+        INSERT INTO devices (
+          device_id,
+          site_id,
+          profile_key,
+          display_name,
+          running_status,
+          status,
+          updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `,
+      [device.deviceId, device.siteId, device.profileKey, device.displayName, device.runningStatus, device.status, device.updatedAt]
+    );
+
+    for (const metric of device.metrics) {
+      const serialized = serializeValue(metric.value);
+
+      await database.pool.query(
+        `
+          INSERT INTO device_metrics (
+            device_id,
+            metric_key,
+            label,
+            unit,
+            kind,
+            value_num,
+            value_bool,
+            value_text,
+            quality,
+            updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `,
+        [
+          device.deviceId,
+          metric.key,
+          metric.label,
+          metric.unit,
+          metric.kind,
+          serialized.valueNum,
+          serialized.valueBool,
+          serialized.valueText,
+          metric.quality,
+          metric.updatedAt
+        ]
+      );
+    }
+
+    for (const control of device.controls) {
+      const serialized = serializeValue(control.currentValue);
+
+      await database.pool.query(
+        `
+          INSERT INTO device_controls (
+            device_id,
+            control_key,
+            label,
+            description,
+            input_kind,
+            current_value_type,
+            current_value_num,
+            current_value_bool,
+            current_value_text,
+            options_json
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `,
+        [
+          device.deviceId,
+          control.key,
+          control.label,
+          control.description,
+          control.input,
+          serialized.valueType,
+          serialized.valueNum,
+          serialized.valueBool,
+          serialized.valueText,
+          control.options ? JSON.stringify(control.options) : null
+        ]
+      );
+    }
+
+    for (const series of device.baseSeries) {
+      await database.pool.query(
+        `
+          INSERT INTO metric_series (device_id, metric_key, label, category, unit)
+          VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (device_id, metric_key) DO NOTHING
+        `,
+        [device.deviceId, series.metricKey, series.label, series.category, series.unit]
+      );
+
+      for (const point of series.points) {
+        await database.pool.query(
+          `
+            INSERT INTO metric_recent_points (device_id, metric_key, point_time, value)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (device_id, metric_key, point_time) DO NOTHING
+          `,
+          [device.deviceId, series.metricKey, point.timestamp, point.value]
+        );
+      }
+    }
+  }
+}
+
+async function fetchSite(siteId: string, database: Database) {
+  const result = await database.pool.query<SiteRow>(
+    "SELECT site_id, tenant_id, name, timezone FROM sites WHERE site_id = $1",
+    [siteId]
+  );
+
+  return result.rows[0] ?? null;
+}
+
+async function fetchDevicesForSite(siteId: string, database: Database) {
+  const result = await database.pool.query<DeviceRow>(
+    `
+      SELECT device_id, site_id, profile_key, display_name, running_status, status, updated_at
+      FROM devices
+      WHERE site_id = $1
+      ORDER BY device_id ASC
+    `,
+    [siteId]
+  );
+
+  return result.rows;
+}
+
+async function fetchDevice(deviceId: string, database: Database) {
+  const result = await database.pool.query<DeviceRow>(
+    `
+      SELECT device_id, site_id, profile_key, display_name, running_status, status, updated_at
+      FROM devices
+      WHERE device_id = $1
+    `,
+    [deviceId]
+  );
+
+  return result.rows[0] ?? null;
+}
+
+async function fetchMetrics(deviceId: string, database: Database) {
+  const result = await database.pool.query<MetricRow>(
+    `
+      SELECT
+        device_id,
+        metric_key,
+        label,
+        unit,
+        kind,
+        value_num,
+        value_bool,
+        value_text,
+        quality,
+        updated_at
+      FROM device_metrics
+      WHERE device_id = $1
+      ORDER BY metric_key ASC
+    `,
+    [deviceId]
+  );
+
+  return result.rows.map(toMetric);
+}
+
+async function fetchControls(deviceId: string, database: Database) {
+  const result = await database.pool.query<ControlRow>(
+    `
+      SELECT
+        device_id,
+        control_key,
+        label,
+        description,
+        input_kind,
+        current_value_type,
+        current_value_num,
+        current_value_bool,
+        current_value_text,
+        options_json
+      FROM device_controls
+      WHERE device_id = $1
+      ORDER BY control_key ASC
+    `,
+    [deviceId]
+  );
+
+  return result.rows.map(toControl);
+}
+
+async function fetchRecentSeries(deviceId: string, database: Database, metricKey?: string | null) {
+  const params: unknown[] = [deviceId];
+  const metricKeyClause = metricKey ? "AND series.metric_key = $2" : "";
+
+  if (metricKey) {
+    params.push(metricKey);
+  }
+
+  const result = await database.pool.query<SeriesPointRow>(
+    `
+      SELECT
+        series.device_id,
+        series.metric_key,
+        series.label,
+        series.category,
+        series.unit,
+        points.point_time,
+        points.value
+      FROM metric_series AS series
+      INNER JOIN metric_recent_points AS points
+        ON points.device_id = series.device_id
+       AND points.metric_key = series.metric_key
+      WHERE series.device_id = $1
+      ${metricKeyClause}
+      ORDER BY series.metric_key ASC, points.point_time ASC
+    `,
+    params
+  );
+
+  return groupSeries(result.rows);
+}
+
+async function fetchAllSeriesKeys(deviceId: string, database: Database) {
+  const result = await database.pool.query<SeriesMetaRow>(
+    `
+      SELECT device_id, metric_key, label, category, unit
+      FROM metric_series
+      WHERE device_id = $1
+      ORDER BY metric_key ASC
+    `,
+    [deviceId]
+  );
+
+  return result.rows;
+}
+
+async function ensureHistoricalSeries(
+  deviceId: string,
+  keys: string[] | null,
+  window: HistoryWindow,
+  anchorDate: HistoryAnchorDate,
+  database: Database
+) {
+  const metadata = await fetchAllSeriesKeys(deviceId, database);
+
+  if (metadata.length === 0) {
+    return false;
+  }
+
+  const targetKeys = keys?.length ? metadata.filter((row) => keys.includes(row.metric_key)).map((row) => row.metric_key) : metadata.map((row) => row.metric_key);
+
+  if (targetKeys.length === 0) {
+    return true;
+  }
+
+  const existingResult = await database.pool.query<{ metric_key: string }>(
+    `
+      SELECT DISTINCT metric_key
+      FROM metric_history_points
+      WHERE device_id = $1 AND window_key = $2 AND anchor_date = $3
+    `,
+    [deviceId, window, anchorDate]
+  );
+
+  const existingKeys = new Set(existingResult.rows.map((row) => row.metric_key));
+  const missingKeys = targetKeys.filter((key) => !existingKeys.has(key));
+
+  if (missingKeys.length === 0) {
+    return true;
+  }
+
+  const generatedSeries = buildHistorySeriesForDevice(deviceId, window, anchorDate, missingKeys);
+
+  if (!generatedSeries) {
+    return false;
+  }
+
+  for (const series of generatedSeries) {
+    for (const point of series.points) {
+      await database.pool.query(
+        `
+          INSERT INTO metric_history_points (
+            device_id,
+            metric_key,
+            window_key,
+            anchor_date,
+            point_time,
+            value
+          ) VALUES ($1, $2, $3, $4, $5, $6)
+          ON CONFLICT (device_id, metric_key, window_key, anchor_date, point_time) DO NOTHING
+        `,
+        [deviceId, series.metricKey, window, anchorDate, point.timestamp, point.value]
+      );
+    }
+  }
+
+  return true;
+}
+
+async function fetchHistoricalSeries(
+  deviceId: string,
+  keys: string[] | null,
+  window: HistoryWindow,
+  anchorDate: HistoryAnchorDate,
+  database: Database
+): Promise<MetricSeries[]> {
+  const params: unknown[] = [deviceId, window, anchorDate];
+  const filterClause =
+    keys && keys.length > 0
+      ? `AND series.metric_key IN (${keys.map((_, index) => `$${index + 4}`).join(", ")})`
+      : "";
+
+  if (keys?.length) {
+    params.push(...keys);
+  }
+
+  const result = await database.pool.query<SeriesPointRow>(
+    `
+      SELECT
+        series.device_id,
+        series.metric_key,
+        series.label,
+        series.category,
+        series.unit,
+        history.point_time,
+        history.value
+      FROM metric_series AS series
+      INNER JOIN metric_history_points AS history
+        ON history.device_id = series.device_id
+       AND history.metric_key = series.metric_key
+      WHERE history.device_id = $1
+        AND history.window_key = $2
+        AND history.anchor_date = $3
+        ${filterClause}
+      ORDER BY series.metric_key ASC, history.point_time ASC
+    `,
+    params
+  );
+
+  const grouped = groupSeries(result.rows);
+
+  if (!keys?.length) {
+    return grouped;
+  }
+
+  const order = new Map(keys.map((key, index) => [key, index]));
+  return grouped.sort((left, right) => (order.get(left.metricKey) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.metricKey) ?? Number.MAX_SAFE_INTEGER));
+}
+
+async function fetchRawHistoricalSeries(
+  deviceId: string,
+  keys: string[] | null,
+  window: HistoryWindow,
+  anchorDate: HistoryAnchorDate,
+  database: Database
+) {
+  const { start, end } = historyRange(anchorDate, window);
+  const params: unknown[] = [deviceId, start.toISOString(), end.toISOString()];
+  const filterClause =
+    keys && keys.length > 0
+      ? `AND series.metric_key IN (${keys.map((_, index) => `$${index + 4}`).join(", ")})`
+      : "";
+
+  if (keys?.length) {
+    params.push(...keys);
+  }
+
+  const result = await database.pool.query<SeriesPointRow>(
+    `
+      SELECT
+        series.device_id,
+        series.metric_key,
+        series.label,
+        series.category,
+        series.unit,
+        samples.sample_time AS point_time,
+        samples.value_num AS value
+      FROM metric_series AS series
+      INNER JOIN telemetry_samples AS samples
+        ON samples.device_id = series.device_id
+       AND samples.metric_key = series.metric_key
+      WHERE samples.device_id = $1
+        AND samples.sample_time >= $2
+        AND samples.sample_time <= $3
+        AND samples.value_num IS NOT NULL
+        ${filterClause}
+      ORDER BY series.metric_key ASC, samples.sample_time ASC
+    `,
+    params
+  );
+
+  const grouped = groupSeries(result.rows);
+
+  if (!keys?.length) {
+    return grouped;
+  }
+
+  const order = new Map(keys.map((key, index) => [key, index]));
+  return grouped.sort((left, right) => (order.get(left.metricKey) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.metricKey) ?? Number.MAX_SAFE_INTEGER));
+}
+
+async function upsertNumericRollup(
+  database: Database,
+  tableName: "telemetry_rollup_1m" | "telemetry_rollup_15m",
+  deviceId: string,
+  metricKey: string,
+  bucketTime: string,
+  value: number,
+  updatedAt: string
+) {
+  await database.pool.query(
+    `
+      INSERT INTO ${tableName} (
+        device_id,
+        metric_key,
+        bucket_time,
+        min_num,
+        max_num,
+        sum_num,
+        last_num,
+        sample_count,
+        updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      ON CONFLICT (device_id, metric_key, bucket_time)
+      DO UPDATE SET
+        min_num = CASE
+          WHEN ${tableName}.min_num < EXCLUDED.min_num THEN ${tableName}.min_num
+          ELSE EXCLUDED.min_num
+        END,
+        max_num = CASE
+          WHEN ${tableName}.max_num > EXCLUDED.max_num THEN ${tableName}.max_num
+          ELSE EXCLUDED.max_num
+        END,
+        sum_num = ${tableName}.sum_num + EXCLUDED.sum_num,
+        last_num = EXCLUDED.last_num,
+        sample_count = ${tableName}.sample_count + EXCLUDED.sample_count,
+        updated_at = EXCLUDED.updated_at
+    `,
+    [deviceId, metricKey, bucketTime, value, value, value, value, 1, updatedAt]
+  );
+}
+
+function groupRollupSeries(rows: RollupPointRow[], keys: string[] | null) {
+  const grouped = new Map<string, MetricSeries>();
+
+  for (const row of rows) {
+    const existing = grouped.get(row.metric_key);
+
+    if (existing) {
+      existing.points.push({
+        timestamp: new Date(row.point_time).toISOString(),
+        value: Number(row.avg_value)
+      });
+      continue;
+    }
+
+    grouped.set(row.metric_key, {
+      deviceId: row.device_id,
+      metricKey: row.metric_key,
+      label: row.label,
+      category: row.category,
+      unit: row.unit,
+      points: [
+        {
+          timestamp: new Date(row.point_time).toISOString(),
+          value: Number(row.avg_value)
+        }
+      ]
+    });
+  }
+
+  const result = Array.from(grouped.values());
+
+  if (!keys?.length) {
+    return result;
+  }
+
+  const order = new Map(keys.map((key, index) => [key, index]));
+  return result.sort((left, right) => (order.get(left.metricKey) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.metricKey) ?? Number.MAX_SAFE_INTEGER));
+}
+
+async function fetchRollupHistoricalSeries(
+  deviceId: string,
+  keys: string[] | null,
+  window: HistoryWindow,
+  anchorDate: HistoryAnchorDate,
+  database: Database
+) {
+  if (window !== "24h" && window !== "7d") {
     return [];
   }
 
-  if (values.length === 1 || targetCount <= 1) {
-    return [values[0]];
+  const { start, end } = historyRange(anchorDate, window);
+  const isDailyWindow = window === "24h";
+  const tableName = isDailyWindow ? "telemetry_rollup_1m" : "telemetry_rollup_15m";
+  const params: unknown[] = [deviceId, start.toISOString(), end.toISOString()];
+  const filterClause =
+    keys && keys.length > 0
+      ? `AND series.metric_key IN (${keys.map((_, index) => `$${index + 4}`).join(", ")})`
+      : "";
+
+  if (keys?.length) {
+    params.push(...keys);
   }
 
-  return Array.from({ length: targetCount }, (_, index) => {
-    const position = (index / (targetCount - 1)) * (values.length - 1);
-    const leftIndex = Math.floor(position);
-    const rightIndex = Math.min(Math.ceil(position), values.length - 1);
-    const ratio = position - leftIndex;
-    const leftValue = values[leftIndex] ?? values[0];
-    const rightValue = values[rightIndex] ?? values[values.length - 1];
+  const result = await database.pool.query<QueryResultRow & SeriesMetaRow & { bucket_time: string; sum_num: number; sample_count: number }>(
+    `
+      SELECT
+        series.device_id,
+        series.metric_key,
+        series.label,
+        series.category,
+        series.unit,
+        rollup.bucket_time,
+        rollup.sum_num,
+        rollup.sample_count
+      FROM metric_series AS series
+      INNER JOIN ${tableName} AS rollup
+        ON rollup.device_id = series.device_id
+       AND rollup.metric_key = series.metric_key
+      WHERE rollup.device_id = $1
+        AND rollup.bucket_time >= $2
+        AND rollup.bucket_time <= $3
+        ${filterClause}
+      ORDER BY series.metric_key ASC, rollup.bucket_time ASC
+    `,
+    params
+  );
 
-    return leftValue + (rightValue - leftValue) * ratio;
-  });
-}
+  const bucketMinutes = isDailyWindow ? 5 : 60;
+  const aggregated = new Map<
+    string,
+    {
+      device_id: string;
+      metric_key: string;
+      label: string;
+      category: MetricSeries["category"];
+      unit: string | null;
+      point_time: string;
+      sum: number;
+      samples: number;
+    }
+  >();
 
-function withWindow(series: MetricSeries, window: HistoryWindow, anchorDate: HistoryAnchorDate): MetricSeries {
-  const totalSeconds = HISTORY_WINDOW_MINUTES[window] * 60;
-  const stepSeconds = HISTORY_RESOLUTION_SECONDS[window];
-  const targetCount = Math.floor(totalSeconds / stepSeconds) + 1;
-  const rawValues = series.points.map((point) => point.value);
-  const values = interpolateValues(rawValues, targetCount);
-  const anchorTime = anchorDateToEndOfDay(anchorDate).getTime();
+  for (const row of result.rows) {
+    const pointTime = toBucketTime(row.bucket_time, bucketMinutes);
+    const aggregateKey = `${row.metric_key}:${pointTime}`;
+    const existing = aggregated.get(aggregateKey);
 
-  return {
-    ...series,
-    points: values.map((value, index) => ({
-      timestamp: new Date(anchorTime - (targetCount - 1 - index) * stepSeconds * 1000).toISOString(),
-      value: Number(value.toFixed(series.unit === "V" || series.unit === "°C" ? 2 : 0))
+    if (existing) {
+      existing.sum += Number(row.sum_num);
+      existing.samples += Number(row.sample_count);
+      continue;
+    }
+
+    aggregated.set(aggregateKey, {
+      device_id: row.device_id,
+      metric_key: row.metric_key,
+      label: row.label,
+      category: row.category,
+      unit: row.unit,
+      point_time: pointTime,
+      sum: Number(row.sum_num),
+      samples: Number(row.sample_count)
+    });
+  }
+
+  const normalizedRows: RollupPointRow[] = Array.from(aggregated.values())
+    .map((row) => ({
+      device_id: row.device_id,
+      metric_key: row.metric_key,
+      label: row.label,
+      category: row.category,
+      unit: row.unit,
+      point_time: row.point_time,
+      avg_value: row.samples > 0 ? row.sum / row.samples : 0
     }))
-  };
+    .sort((left, right) => {
+      if (left.metric_key === right.metric_key) {
+        return new Date(left.point_time).getTime() - new Date(right.point_time).getTime();
+      }
+
+      return left.metric_key.localeCompare(right.metric_key);
+    });
+
+  return groupRollupSeries(normalizedRows, keys);
 }
 
-function clampNumber(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max);
-}
+export type AppStore = Awaited<ReturnType<typeof createAppStore>>;
 
-function daylightCurve(hour: number, start: number, peak: number, end: number, amplitude: number) {
-  if (hour <= start || hour >= end) {
-    return 0;
-  }
-
-  if (hour <= peak) {
-    const progress = (hour - start) / (peak - start);
-    return amplitude * Math.pow(progress, 1.18);
-  }
-
-  const progress = (hour - peak) / (end - peak);
-  return amplitude * (1 - Math.pow(progress, 1.08));
-}
-
-function gaussian(hour: number, center: number, width: number, amplitude: number) {
-  const distance = (hour - center) / width;
-  return amplitude * Math.exp(-(distance * distance));
-}
-
-function buildDailyPowerProfileValue(metricKey: string, progress: number) {
-  const hour = progress * 24;
-  const solarBase = daylightCurve(hour, 6.2, 10.9, 17.2, 6900);
-  const afternoonSolar = daylightCurve(hour, 11.4, 14.7, 18.1, 1600);
-  const cloudDip = gaussian(hour, 11.55, 0.22, 2800);
-  const noonSpike = gaussian(hour, 12.95, 0.08, 5200);
-  const lateSpike = gaussian(hour, 14.45, 0.12, 1900);
-  const overnightLoad = 1200 + 450 * Math.abs(Math.sin((hour / 24) * Math.PI * 18));
-  const liveLoad =
-    overnightLoad +
-    gaussian(hour, 8.7, 0.6, 650) +
-    gaussian(hour, 13.8, 2.4, 3500) +
-    gaussian(hour, 16.1, 0.55, 1100) +
-    gaussian(hour, 20.7, 1.1, 1700);
-
-  switch (metricKey) {
-    case "production.power_w":
-      return clampNumber(solarBase + afternoonSolar - cloudDip * 0.75 + noonSpike * 0.55 + lateSpike * 0.8, 0, 11800);
-    case "pv.total.power_w":
-      return clampNumber(solarBase + afternoonSolar - cloudDip + noonSpike * 0.1 + lateSpike * 0.6, 0, 9800);
-    case "generator.power_w":
-      return hour > 21.2 && hour < 21.35 ? 120 : 0;
-    case "inverter.grid_tied_power_w":
-      return clampNumber(
-        solarBase * 0.08 +
-          gaussian(hour, 9.0, 0.04, 6100) +
-          gaussian(hour, 12.98, 0.06, 11300) +
-          gaussian(hour, 14.45, 0.05, 6500) +
-          gaussian(hour, 15.85, 0.08, 5400),
-        0,
-        11800
-      );
-    case "grid.power_w":
-      return clampNumber(
-        gaussian(hour, 12.95, 0.03, 950) +
-          gaussian(hour, 14.1, 0.05, 620) +
-          gaussian(hour, 16.4, 0.07, 280) +
-          gaussian(hour, 21.0, 0.04, 340) -
-          gaussian(hour, 7.2, 0.2, 220) +
-          Math.sin(hour * 1.8) * 35,
-        -650,
-        1400
-      );
-    case "battery.power_w":
-      return clampNumber(
-        -gaussian(hour, 8.9, 1.1, 2400) -
-          gaussian(hour, 10.2, 0.95, 5600) +
-          gaussian(hour, 12.95, 0.04, 5800) +
-          gaussian(hour, 15.95, 0.55, 3600) +
-          gaussian(hour, 19.6, 1.4, 2800),
-        -7200,
-        6200
-      );
-    case "load.power_w":
-      return clampNumber(liveLoad + gaussian(hour, 12.95, 0.06, 6800), 400, 11200);
-    case "battery.soc_pct":
-      if (hour < 5.8) {
-        return 30;
-      }
-
-      if (hour < 8.8) {
-        return 30 + ((hour - 5.8) / 3) * 18;
-      }
-
-      if (hour < 10.9) {
-        return 48 + ((hour - 8.8) / 2.1) * 51;
-      }
-
-      if (hour < 15.3) {
-        return 99;
-      }
-
-      if (hour < 17.1) {
-        return 99 - ((hour - 15.3) / 1.8) * 10;
-      }
-
-      if (hour < 22.2) {
-        return 89 - ((hour - 17.1) / 5.1) * 59;
-      }
-
-      return 30;
-    default:
-      return 0;
-  }
-}
-
-function buildDailyPowerProfileSeries(series: MetricSeries, anchorDate: HistoryAnchorDate): MetricSeries {
-  const targetCount = Math.floor((HISTORY_WINDOW_MINUTES["24h"] * 60) / HISTORY_RESOLUTION_SECONDS["24h"]) + 1;
-  const anchorTime = anchorDateToEndOfDay(anchorDate).getTime();
+export async function createAppStore(options: DatabaseOptions = {}) {
+  const database = await createDatabase(options);
+  await seedDatabase(database);
 
   return {
-    ...series,
-    points: Array.from({ length: targetCount }, (_, index) => {
-      const progress = index / (targetCount - 1);
-      const value = buildDailyPowerProfileValue(series.metricKey, progress);
-
-      return {
-        timestamp: new Date(anchorTime - (targetCount - 1 - index) * HISTORY_RESOLUTION_SECONDS["24h"] * 1000).toISOString(),
-        value: Number(value.toFixed(series.unit === "V" || series.unit === "°C" ? 2 : 0))
-      };
-    })
-  };
-}
-
-function metricValue(device: DeviceState, key: string) {
-  const metric = device.metrics.find((entry) => entry.key === key);
-  return metric?.value;
-}
-
-function controlDefinition(control: ControlState) {
-  switch (control.key) {
-    case "work_mode.system":
-      return {
-        key: control.key,
-        value: control.value,
-        label: "System Work Mode",
-        description: "Primary export policy mirrored from inverter work mode control.",
-        input: "select" as const,
-        options: [
-          { value: "Selling First", label: "Selling First" },
-          { value: "Zero Export To Load", label: "Zero Export To Load" },
-          { value: "Zero Export To CT", label: "Zero Export To CT" }
-        ]
-      };
-    case "battery.grid_charging_enabled":
-      return {
-        key: control.key,
-        value: control.value,
-        label: "Battery Grid Charging",
-        description: "Allow the inverter to charge the battery from the grid.",
-        input: "toggle" as const
-      };
-    default:
-      return {
-        key: control.key,
-        value: control.value,
-        label: control.key,
-        description: "Unsupported control definition",
-        input: "number" as const
-      };
-  }
-}
-
-function createDeviceRecord(
-  params: Pick<DeviceRecord, "deviceId" | "siteId" | "profileKey" | "displayName" | "runningStatus" | "status"> & {
-    metrics: DeviceState["metrics"];
-    controlState: Record<string, ControlValue>;
-    series: MetricSeries[];
-  }
-): DeviceRecord {
-  const updatedAt = now.toISOString();
-  const controls = Object.entries(params.controlState).map(([key, value]) => {
-    const definition = controlDefinition({ key, value });
-    return {
-      key: definition.key,
-      label: definition.label,
-      description: definition.description,
-      input: definition.input,
-      currentValue: definition.value,
-      options: definition.options
-    };
-  });
-
-  return {
-    deviceId: params.deviceId,
-    siteId: params.siteId,
-    profileKey: params.profileKey,
-    displayName: params.displayName,
-    runningStatus: params.runningStatus,
-    status: params.status,
-    updatedAt,
-    controlState: params.controlState,
-    series: params.series,
-    commands: [],
-    state: {
-      deviceId: params.deviceId,
-      siteId: params.siteId,
-      profileKey: params.profileKey,
-      displayName: params.displayName,
-      status: params.status,
-      updatedAt,
-      metrics: params.metrics,
-      controls
-    }
-  };
-}
-
-function seedSite(): SiteRecord {
-  const siteId = "site-bangkok-demo";
-  const tenantId = "tenant-solar-ops";
-
-  const gatewayA = createDeviceRecord({
-    deviceId: "deye-gateway-01",
-    siteId,
-    profileKey: "deye_hybrid_1p_lv",
-    displayName: "Inverter House A",
-    runningStatus: "normal",
-    status: "online",
-    controlState: {
-      "work_mode.system": "Zero Export To Load",
-      "battery.grid_charging_enabled": true
+    async close() {
+      await database.close();
     },
-    metrics: [
-      { key: "battery.soc_pct", label: "Battery SoC", unit: "%", kind: "number", value: 78, quality: "good", updatedAt: now.toISOString() },
-      { key: "battery.power_w", label: "Battery Power", unit: "W", kind: "number", value: -840, quality: "good", updatedAt: now.toISOString() },
-      { key: "battery.voltage_v", label: "Battery Voltage", unit: "V", kind: "number", value: 52.61, quality: "good", updatedAt: now.toISOString() },
-      { key: "inverter.ac_temperature_c", label: "AC Temperature", unit: "°C", kind: "number", value: 41.2, quality: "good", updatedAt: now.toISOString() },
-      { key: "inverter.dc_temperature_c", label: "DC Temperature", unit: "°C", kind: "number", value: 39.8, quality: "good", updatedAt: now.toISOString() },
-      { key: "grid.power_w", label: "Grid Power", unit: "W", kind: "number", value: -520, quality: "good", updatedAt: now.toISOString() },
-      { key: "grid.voltage_v", label: "Grid Voltage", unit: "V", kind: "number", value: 230.4, quality: "good", updatedAt: now.toISOString() },
-      { key: "load.power_w", label: "Load Power", unit: "W", kind: "number", value: 1840, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.1.power_w", label: "PV1 Power", unit: "W", kind: "number", value: 1360, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.1.voltage_v", label: "PV1 Voltage", unit: "V", kind: "number", value: 356.4, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.2.power_w", label: "PV2 Power", unit: "W", kind: "number", value: 620, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.2.voltage_v", label: "PV2 Voltage", unit: "V", kind: "number", value: 344.8, quality: "good", updatedAt: now.toISOString() },
-      { key: "generator.running", label: "Generator Running", unit: null, kind: "boolean", value: false, quality: "good", updatedAt: now.toISOString() },
-      { key: "device.running_status", label: "Running Status", unit: null, kind: "string", value: "normal", quality: "good", updatedAt: now.toISOString() }
-    ],
-    series: [
-      buildSeries("deye-gateway-01", "production.power_w", "Production", "flow", "W", [1120, 1200, 1290, 1410, 1550, 1660, 1770, 1885, 1975, 2050, 2010, 2040]),
-      buildSeries("deye-gateway-01", "pv.total.power_w", "Solar Production", "flow", "W", [1100, 1180, 1240, 1380, 1490, 1600, 1715, 1825, 1910, 1980, 1935, 1980]),
-      buildSeries("deye-gateway-01", "generator.power_w", "Generator", "flow", "W", [0, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0]),
-      buildSeries("deye-gateway-01", "inverter.grid_tied_power_w", "Grid-Tied Inverter Power", "flow", "W", [980, 1050, 1110, 1260, 1380, 1490, 1650, 1760, 1860, 1930, 1880, 1900]),
-      buildSeries("deye-gateway-01", "grid.power_w", "Grid Import / Export", "flow", "W", [-120, -80, -240, -310, -460, -520, -480, -410, -520, -530, -515, -520]),
-      buildSeries("deye-gateway-01", "battery.power_w", "Battery Power", "flow", "W", [-150, -280, -460, -520, -610, -720, -840, -690, -420, -300, -260, -220]),
-      buildSeries("deye-gateway-01", "load.power_w", "Load Consumption", "flow", "W", [1420, 1380, 1490, 1510, 1605, 1740, 1680, 1795, 1840, 1810, 1770, 1840]),
-      buildSeries("deye-gateway-01", "battery.soc_pct", "Battery SoC", "battery", "%", [73, 73, 74, 74, 75, 75, 76, 76, 77, 77, 78, 78]),
-      buildSeries("deye-gateway-01", "battery.voltage_v", "Battery Voltage", "battery", "V", [51.9, 52.0, 52.1, 52.2, 52.2, 52.3, 52.4, 52.4, 52.5, 52.5, 52.6, 52.61]),
-      buildSeries("deye-gateway-01", "inverter.ac_temperature_c", "AC Temperature", "thermal", "°C", [36.5, 36.9, 37.4, 37.9, 38.5, 39.0, 39.5, 40.0, 40.6, 40.9, 41.0, 41.2]),
-      buildSeries("deye-gateway-01", "inverter.dc_temperature_c", "DC Temperature", "thermal", "°C", [35.8, 36.2, 36.6, 37.0, 37.5, 38.0, 38.4, 38.8, 39.1, 39.3, 39.5, 39.8]),
-      buildSeries("deye-gateway-01", "pv.1.voltage_v", "PV1 Voltage", "pv", "V", [330, 334, 338, 342, 346, 349, 351, 353, 355, 356, 356, 356.4]),
-      buildSeries("deye-gateway-01", "pv.2.voltage_v", "PV2 Voltage", "pv", "V", [318, 322, 326, 329, 333, 336, 338, 340, 342, 343, 344, 344.8])
-    ]
-  });
 
-  const gatewayB = createDeviceRecord({
-    deviceId: "deye-gateway-02",
-    siteId,
-    profileKey: "deye_hybrid_1p_lv",
-    displayName: "Workshop Roof",
-    runningStatus: "normal",
-    status: "degraded",
-    controlState: {
-      "work_mode.system": "Selling First",
-      "battery.grid_charging_enabled": false
-    },
-    metrics: [
-      { key: "battery.soc_pct", label: "Battery SoC", unit: "%", kind: "number", value: 46, quality: "good", updatedAt: now.toISOString() },
-      { key: "battery.power_w", label: "Battery Power", unit: "W", kind: "number", value: 510, quality: "good", updatedAt: now.toISOString() },
-      { key: "battery.voltage_v", label: "Battery Voltage", unit: "V", kind: "number", value: 50.92, quality: "good", updatedAt: now.toISOString() },
-      { key: "inverter.ac_temperature_c", label: "AC Temperature", unit: "°C", kind: "number", value: 47.1, quality: "good", updatedAt: now.toISOString() },
-      { key: "inverter.dc_temperature_c", label: "DC Temperature", unit: "°C", kind: "number", value: 44.6, quality: "good", updatedAt: now.toISOString() },
-      { key: "grid.power_w", label: "Grid Power", unit: "W", kind: "number", value: 680, quality: "good", updatedAt: now.toISOString() },
-      { key: "grid.voltage_v", label: "Grid Voltage", unit: "V", kind: "number", value: 228.8, quality: "good", updatedAt: now.toISOString() },
-      { key: "load.power_w", label: "Load Power", unit: "W", kind: "number", value: 1130, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.1.power_w", label: "PV1 Power", unit: "W", kind: "number", value: 240, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.1.voltage_v", label: "PV1 Voltage", unit: "V", kind: "number", value: 303.6, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.2.power_w", label: "PV2 Power", unit: "W", kind: "number", value: 130, quality: "good", updatedAt: now.toISOString() },
-      { key: "pv.2.voltage_v", label: "PV2 Voltage", unit: "V", kind: "number", value: 296.1, quality: "good", updatedAt: now.toISOString() },
-      { key: "generator.running", label: "Generator Running", unit: null, kind: "boolean", value: false, quality: "good", updatedAt: now.toISOString() },
-      { key: "device.running_status", label: "Running Status", unit: null, kind: "string", value: "normal", quality: "good", updatedAt: now.toISOString() }
-    ],
-    series: [
-      buildSeries("deye-gateway-02", "production.power_w", "Production", "flow", "W", [210, 225, 240, 250, 270, 290, 315, 340, 360, 385, 395, 405]),
-      buildSeries("deye-gateway-02", "pv.total.power_w", "Solar Production", "flow", "W", [190, 200, 215, 225, 240, 260, 280, 310, 330, 350, 365, 370]),
-      buildSeries("deye-gateway-02", "generator.power_w", "Generator", "flow", "W", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-      buildSeries("deye-gateway-02", "inverter.grid_tied_power_w", "Grid-Tied Inverter Power", "flow", "W", [180, 195, 205, 218, 235, 255, 268, 290, 305, 318, 330, 340]),
-      buildSeries("deye-gateway-02", "grid.power_w", "Grid Import / Export", "flow", "W", [980, 920, 850, 810, 760, 710, 690, 680, 660, 655, 670, 680]),
-      buildSeries("deye-gateway-02", "battery.power_w", "Battery Power", "flow", "W", [160, 190, 230, 280, 320, 360, 400, 440, 470, 490, 500, 510]),
-      buildSeries("deye-gateway-02", "load.power_w", "Load Consumption", "flow", "W", [920, 980, 1010, 1030, 1060, 1100, 1115, 1130, 1180, 1160, 1140, 1130]),
-      buildSeries("deye-gateway-02", "battery.soc_pct", "Battery SoC", "battery", "%", [53, 53, 52, 51, 50, 49, 49, 48, 47, 47, 46, 46]),
-      buildSeries("deye-gateway-02", "battery.voltage_v", "Battery Voltage", "battery", "V", [51.8, 51.7, 51.6, 51.5, 51.4, 51.3, 51.2, 51.1, 51.0, 50.98, 50.95, 50.92]),
-      buildSeries("deye-gateway-02", "inverter.ac_temperature_c", "AC Temperature", "thermal", "°C", [42.0, 42.3, 42.8, 43.5, 44.1, 44.8, 45.1, 45.5, 46.0, 46.3, 46.8, 47.1]),
-      buildSeries("deye-gateway-02", "inverter.dc_temperature_c", "DC Temperature", "thermal", "°C", [39.2, 39.6, 40.0, 40.6, 41.0, 41.7, 42.1, 42.8, 43.1, 43.7, 44.1, 44.6]),
-      buildSeries("deye-gateway-02", "pv.1.voltage_v", "PV1 Voltage", "pv", "V", [281, 284, 286, 289, 291, 294, 296, 298, 300, 301, 302, 303.6]),
-      buildSeries("deye-gateway-02", "pv.2.voltage_v", "PV2 Voltage", "pv", "V", [270, 273, 276, 279, 282, 285, 287, 289, 291, 293, 294, 296.1])
-    ]
-  });
+    async listSiteDashboard(siteId: string): Promise<Dashboard | null> {
+      const site = await fetchSite(siteId, database);
 
-  return {
-    tenantId,
-    siteId,
-    name: "Bangkok Pilot Fleet",
-    timezone: "Asia/Bangkok",
-    devices: [gatewayA, gatewayB]
-  };
-}
-
-function computeDashboard(site: SiteRecord): Dashboard {
-  const devices = site.devices.map((device) => ({
-    deviceId: device.deviceId,
-    label: device.displayName,
-    profileKey: device.profileKey,
-    status: device.status,
-    runningStatus: String(metricValue(device.state, "device.running_status") ?? device.runningStatus),
-    batterySocPct: Number(metricValue(device.state, "battery.soc_pct") ?? 0),
-    solarPowerW: Number(metricValue(device.state, "pv.1.power_w") ?? 0) + Number(metricValue(device.state, "pv.2.power_w") ?? 0),
-    loadPowerW: Number(metricValue(device.state, "load.power_w") ?? 0),
-    gridPowerW: Number(metricValue(device.state, "grid.power_w") ?? 0),
-    batteryPowerW: Number(metricValue(device.state, "battery.power_w") ?? 0),
-    updatedAt: device.updatedAt
-  }));
-
-  const totalSolar = devices.reduce((sum, device) => sum + device.solarPowerW, 0);
-  const totalLoad = devices.reduce((sum, device) => sum + device.loadPowerW, 0);
-  const totalGrid = devices.reduce((sum, device) => sum + device.gridPowerW, 0);
-  const batteryPower = devices.reduce((sum, device) => sum + device.batteryPowerW, 0);
-  const batterySoc = devices.reduce((sum, device) => sum + device.batterySocPct, 0) / devices.length;
-  const alertsOpen = devices.filter((device) => device.status !== "online").length;
-  const status = alertsOpen > 0 ? "degraded" : "online";
-
-  const primary = site.devices[0];
-  const charts = primary ? primary.series : [];
-
-  return {
-    site: {
-      siteId: site.siteId,
-      tenantId: site.tenantId,
-      name: site.name,
-      timezone: site.timezone,
-      status,
-      solarPowerW: totalSolar,
-      loadPowerW: totalLoad,
-      gridPowerW: totalGrid,
-      batteryPowerW: batteryPower,
-      batterySocPct: Math.round(batterySoc),
-      alertsOpen
-    },
-    devices,
-    highlights: [
-      { title: "PV Active", value: `${Math.round(totalSolar).toLocaleString()} W`, tone: "solar" },
-      { title: "Battery Fleet", value: `${Math.round(batterySoc)}% avg`, tone: "battery" },
-      { title: "Grid Flow", value: `${Math.round(totalGrid).toLocaleString()} W`, tone: "grid" },
-      { title: "Site Load", value: `${Math.round(totalLoad).toLocaleString()} W`, tone: "load" }
-    ],
-    charts
-  };
-}
-
-export function createAppStore() {
-  const site = seedSite();
-
-  function findDevice(deviceId: string) {
-    return site.devices.find((device) => device.deviceId === deviceId) ?? null;
-  }
-
-  function updateControlState(device: DeviceRecord, targetKey: string, targetValue: ControlValue) {
-    device.controlState[targetKey] = targetValue;
-    device.updatedAt = new Date().toISOString();
-    device.state.updatedAt = device.updatedAt;
-    device.state.controls = device.state.controls.map((control) =>
-      control.key === targetKey ? { ...control, currentValue: targetValue } : control
-    );
-
-    if (targetKey === "work_mode.system") {
-      device.runningStatus = "normal";
-    }
-  }
-
-  return {
-    listSiteDashboard(siteId: string) {
-      if (site.siteId !== siteId) {
+      if (!site) {
         return null;
       }
 
-      return computeDashboard(site);
+      const devices = await fetchDevicesForSite(siteId, database);
+      const deviceSummaries = await Promise.all(
+        devices.map(async (device) => {
+          const metrics = buildMetricMap(await fetchMetrics(device.device_id, database));
+
+          return {
+            deviceId: device.device_id,
+            label: device.display_name,
+            profileKey: device.profile_key,
+            status: device.status,
+            runningStatus: metricString(metrics, "device.running_status") || device.running_status,
+            batterySocPct: metricNumber(metrics, "battery.soc_pct"),
+            solarPowerW: metricNumber(metrics, "pv.1.power_w") + metricNumber(metrics, "pv.2.power_w"),
+            loadPowerW: metricNumber(metrics, "load.power_w"),
+            gridPowerW: metricNumber(metrics, "grid.power_w"),
+            batteryPowerW: metricNumber(metrics, "battery.power_w"),
+            updatedAt: new Date(device.updated_at).toISOString()
+          };
+        })
+      );
+
+      const totalSolar = deviceSummaries.reduce((sum, device) => sum + device.solarPowerW, 0);
+      const totalLoad = deviceSummaries.reduce((sum, device) => sum + device.loadPowerW, 0);
+      const totalGrid = deviceSummaries.reduce((sum, device) => sum + device.gridPowerW, 0);
+      const totalBattery = deviceSummaries.reduce((sum, device) => sum + device.batteryPowerW, 0);
+      const batterySoc = deviceSummaries.reduce((sum, device) => sum + device.batterySocPct, 0) / deviceSummaries.length;
+      const alertsOpen = deviceSummaries.filter((device) => device.status !== "online").length;
+      const charts = deviceSummaries[0] ? await fetchRecentSeries(deviceSummaries[0].deviceId, database) : [];
+
+      return {
+        site: {
+          siteId: site.site_id,
+          tenantId: site.tenant_id,
+          name: site.name,
+          timezone: site.timezone,
+          status: alertsOpen > 0 ? "degraded" : "online",
+          solarPowerW: totalSolar,
+          loadPowerW: totalLoad,
+          gridPowerW: totalGrid,
+          batteryPowerW: totalBattery,
+          batterySocPct: Math.round(batterySoc || 0),
+          alertsOpen
+        },
+        devices: deviceSummaries,
+        highlights: [
+          { title: "PV Active", value: `${Math.round(totalSolar).toLocaleString()} W`, tone: "solar" },
+          { title: "Battery Fleet", value: `${Math.round(batterySoc || 0)}% avg`, tone: "battery" },
+          { title: "Grid Flow", value: `${Math.round(totalGrid).toLocaleString()} W`, tone: "grid" },
+          { title: "Site Load", value: `${Math.round(totalLoad).toLocaleString()} W`, tone: "load" }
+        ],
+        charts
+      };
     },
 
-    listSiteDevices(siteId: string) {
-      if (site.siteId !== siteId) {
+    async listSiteDevices(siteId: string) {
+      const site = await fetchSite(siteId, database);
+
+      if (!site) {
         return null;
       }
 
-      return site.devices.map((device) => ({
-        deviceId: device.deviceId,
-        label: device.displayName,
-        profileKey: device.profileKey,
-        status: device.status,
-        updatedAt: device.updatedAt
-      }));
+      const devices = await fetchDevicesForSite(siteId, database);
+
+      return {
+        siteId,
+        devices: devices.map((device) => ({
+          deviceId: device.device_id,
+          label: device.display_name,
+          profileKey: device.profile_key,
+          status: device.status,
+          updatedAt: new Date(device.updated_at).toISOString()
+        }))
+      };
     },
 
-    getDeviceState(deviceId: string) {
-      return findDevice(deviceId)?.state ?? null;
-    },
+    async getDeviceState(deviceId: string): Promise<DeviceState | null> {
+      const device = await fetchDevice(deviceId, database);
 
-    getMetricSeries(deviceId: string, metricKey: string) {
-      return findDevice(deviceId)?.series.find((series) => series.metricKey === metricKey) ?? null;
-    },
-
-    getHistoricalSeries(deviceId: string, keys: string[] | null, window: HistoryWindow, anchorDate: HistoryAnchorDate) {
-      const device = findDevice(deviceId);
       if (!device) {
         return null;
       }
 
-      const selectedSeries = keys?.length
-        ? device.series.filter((series) => keys.includes(series.metricKey))
-        : device.series;
+      const [metrics, controls] = await Promise.all([fetchMetrics(deviceId, database), fetchControls(deviceId, database)]);
+
+      return {
+        deviceId: device.device_id,
+        siteId: device.site_id,
+        profileKey: device.profile_key,
+        displayName: device.display_name,
+        status: device.status,
+        updatedAt: new Date(device.updated_at).toISOString(),
+        metrics,
+        controls
+      };
+    },
+
+    async getMetricSeries(deviceId: string, metricKey: string) {
+      const device = await fetchDevice(deviceId, database);
+
+      if (!device) {
+        return null;
+      }
+
+      const series = await fetchRecentSeries(deviceId, database, metricKey);
+      return series[0] ?? null;
+    },
+
+    async getHistoricalSeries(
+      deviceId: string,
+      keys: string[] | null,
+      window: HistoryWindow,
+      anchorDate: HistoryAnchorDate
+    ): Promise<HistoryResponse | null> {
+      const device = await fetchDevice(deviceId, database);
+
+      if (!device) {
+        return null;
+      }
+
+      if (window === "24h" || window === "7d") {
+        const rollupSeries = await fetchRollupHistoricalSeries(deviceId, keys, window, anchorDate, database);
+
+        if (rollupSeries.length > 0) {
+          return {
+            deviceId,
+            window,
+            anchorDate,
+            resolution: HISTORY_RESOLUTION_LABEL[window],
+            series: rollupSeries
+          };
+        }
+      }
+
+      const rawSeries = await fetchRawHistoricalSeries(deviceId, keys, window, anchorDate, database);
+
+      if (rawSeries.length > 0) {
+        return {
+          deviceId,
+          window,
+          anchorDate,
+          resolution: HISTORY_RESOLUTION_LABEL[window],
+          series: rawSeries
+        };
+      }
+
+      const seeded = await ensureHistoricalSeries(deviceId, keys, window, anchorDate, database);
+
+      if (!seeded) {
+        return null;
+      }
+
+      const series = await fetchHistoricalSeries(deviceId, keys, window, anchorDate, database);
 
       return {
         deviceId,
         window,
         anchorDate,
         resolution: HISTORY_RESOLUTION_LABEL[window],
-        series: selectedSeries.map((series) =>
-          window === "24h" && POWER_PROFILE_METRIC_KEYS.has(series.metricKey)
-            ? buildDailyPowerProfileSeries(series, anchorDate)
-            : withWindow(series, window, anchorDate)
-        )
+        series
       };
     },
 
-    listCommands(deviceId: string) {
-      const device = findDevice(deviceId);
+    async listCommands(deviceId: string) {
+      const device = await fetchDevice(deviceId, database);
+
       if (!device) {
         return null;
       }
+
+      const result = await database.pool.query<CommandRow>(
+        `
+          SELECT
+            command_id,
+            device_id,
+            target_key,
+            target_value_type,
+            target_value_num,
+            target_value_bool,
+            target_value_text,
+            reason,
+            status,
+            requested_at,
+            completed_at
+          FROM commands
+          WHERE device_id = $1
+          ORDER BY requested_at DESC
+        `,
+        [deviceId]
+      );
 
       return {
         deviceId,
-        commands: device.commands
+        commands: result.rows.map(toCommand)
       };
     },
 
-    createCommand(deviceId: string, input: CreateCommandInput) {
-      const device = findDevice(deviceId);
+    async ingestTelemetry(deviceId: string, input: TelemetryIngestInput): Promise<TelemetryIngestResult | null> {
+      const device = await fetchDevice(deviceId, database);
+
       if (!device) {
         return null;
       }
 
-      if (!(input.targetKey in device.controlState)) {
+      const updatedAt = new Date(input.sentAt).toISOString();
+      let storedSeries = 0;
+
+      for (const metric of input.metrics) {
+        const kind = metric.kind ?? inferMetricKind(metric.value);
+        const serialized = serializeValue(metric.value);
+        const label = metric.label ?? formatMetricLabel(metric.key);
+        const sampledAt = metric.sampledAt ?? updatedAt;
+
+        await database.pool.query(
+          `
+            INSERT INTO device_metrics (
+              device_id,
+              metric_key,
+              label,
+              unit,
+              kind,
+              value_num,
+              value_bool,
+              value_text,
+              quality,
+              updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ON CONFLICT (device_id, metric_key)
+            DO UPDATE SET
+              label = EXCLUDED.label,
+              unit = EXCLUDED.unit,
+              kind = EXCLUDED.kind,
+              value_num = EXCLUDED.value_num,
+              value_bool = EXCLUDED.value_bool,
+              value_text = EXCLUDED.value_text,
+              quality = EXCLUDED.quality,
+              updated_at = EXCLUDED.updated_at
+          `,
+          [
+            deviceId,
+            metric.key,
+            label,
+            metric.unit ?? null,
+            kind,
+            serialized.valueNum,
+            serialized.valueBool,
+            serialized.valueText,
+            metric.quality,
+            sampledAt
+          ]
+        );
+
+        await database.pool.query(
+          `
+            INSERT INTO telemetry_samples (
+              device_id,
+              metric_key,
+              sample_time,
+              value_num,
+              value_bool,
+              value_text,
+              quality,
+              message_id,
+              seq,
+              sample_window_ms
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ON CONFLICT (device_id, metric_key, sample_time)
+            DO UPDATE SET
+              value_num = EXCLUDED.value_num,
+              value_bool = EXCLUDED.value_bool,
+              value_text = EXCLUDED.value_text,
+              quality = EXCLUDED.quality,
+              message_id = EXCLUDED.message_id,
+              seq = EXCLUDED.seq,
+              sample_window_ms = EXCLUDED.sample_window_ms
+          `,
+          [
+            deviceId,
+            metric.key,
+            sampledAt,
+            serialized.valueNum,
+            serialized.valueBool,
+            serialized.valueText,
+            metric.quality,
+            input.messageId ?? null,
+            input.seq ?? null,
+            input.sampleWindowMs ?? null
+          ]
+        );
+
+        if (kind === "number" && serialized.valueNum !== null) {
+          storedSeries += 1;
+
+          await database.pool.query(
+            `
+              INSERT INTO metric_series (device_id, metric_key, label, category, unit)
+              VALUES ($1, $2, $3, $4, $5)
+              ON CONFLICT (device_id, metric_key)
+              DO UPDATE SET
+                label = EXCLUDED.label,
+                category = EXCLUDED.category,
+                unit = EXCLUDED.unit
+            `,
+            [deviceId, metric.key, label, inferMetricCategory(metric.key), metric.unit ?? null]
+          );
+
+          await database.pool.query(
+            `
+              INSERT INTO metric_recent_points (device_id, metric_key, point_time, value)
+              VALUES ($1, $2, $3, $4)
+              ON CONFLICT (device_id, metric_key, point_time)
+              DO UPDATE SET value = EXCLUDED.value
+            `,
+            [deviceId, metric.key, sampledAt, serialized.valueNum]
+          );
+
+          await upsertNumericRollup(
+            database,
+            "telemetry_rollup_1m",
+            deviceId,
+            metric.key,
+            toBucketTime(sampledAt, 1),
+            serialized.valueNum,
+            sampledAt
+          );
+
+          await upsertNumericRollup(
+            database,
+            "telemetry_rollup_15m",
+            deviceId,
+            metric.key,
+            toBucketTime(sampledAt, 15),
+            serialized.valueNum,
+            sampledAt
+          );
+
+          const retentionCutoff = new Date(new Date(sampledAt).getTime() - RECENT_POINT_RETENTION_HOURS * 60 * 60 * 1000).toISOString();
+
+          await database.pool.query(
+            `
+              DELETE FROM metric_recent_points
+              WHERE device_id = $1
+                AND metric_key = $2
+                AND point_time < $3
+            `,
+            [deviceId, metric.key, retentionCutoff]
+          );
+        }
+      }
+
+      await database.pool.query(
+        `
+          UPDATE devices
+          SET
+            updated_at = $2,
+            running_status = COALESCE(
+              (
+                SELECT value_text
+                FROM device_metrics
+                WHERE device_id = $1 AND metric_key = 'device.running_status'
+              ),
+              running_status
+            )
+          WHERE device_id = $1
+        `,
+        [deviceId, updatedAt]
+      );
+
+      return {
+        deviceId,
+        acceptedMetrics: input.metrics.length,
+        storedSeries,
+        updatedAt
+      };
+    },
+
+    async createCommand(deviceId: string, input: CreateCommandInput) {
+      const device = await fetchDevice(deviceId, database);
+
+      if (!device) {
+        return null;
+      }
+
+      const controlResult = await database.pool.query<ControlRow>(
+        `
+          SELECT
+            device_id,
+            control_key,
+            label,
+            description,
+            input_kind,
+            current_value_type,
+            current_value_num,
+            current_value_bool,
+            current_value_text,
+            options_json
+          FROM device_controls
+          WHERE device_id = $1 AND control_key = $2
+        `,
+        [deviceId, input.targetKey]
+      );
+
+      const control = controlResult.rows[0];
+
+      if (!control) {
         throw new Error(`Unsupported control key: ${input.targetKey}`);
       }
 
-      const command: Command = {
-        commandId: `cmd-${device.commands.length + 1}`,
+      const serialized = serializeValue(input.targetValue);
+      const timestamp = new Date().toISOString();
+      const commandId = `cmd-${Date.now()}`;
+
+      await database.pool.query(
+        `
+          UPDATE device_controls
+          SET
+            current_value_type = $3,
+            current_value_num = $4,
+            current_value_bool = $5,
+            current_value_text = $6
+          WHERE device_id = $1 AND control_key = $2
+        `,
+        [deviceId, input.targetKey, serialized.valueType, serialized.valueNum, serialized.valueBool, serialized.valueText]
+      );
+
+      await database.pool.query("UPDATE devices SET updated_at = $2 WHERE device_id = $1", [deviceId, timestamp]);
+
+      if (input.targetKey === "work_mode.system") {
+        await database.pool.query(
+          `
+            UPDATE device_metrics
+            SET
+              value_text = $3,
+              updated_at = $4
+            WHERE device_id = $1 AND metric_key = $2
+          `,
+          [deviceId, "device.running_status", "normal", timestamp]
+        );
+      }
+
+      await database.pool.query(
+        `
+          INSERT INTO commands (
+            command_id,
+            device_id,
+            target_key,
+            target_value_type,
+            target_value_num,
+            target_value_bool,
+            target_value_text,
+            reason,
+            status,
+            requested_at,
+            completed_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        `,
+        [
+          commandId,
+          deviceId,
+          input.targetKey,
+          serialized.valueType,
+          serialized.valueNum,
+          serialized.valueBool,
+          serialized.valueText,
+          input.reason,
+          "applied",
+          timestamp,
+          timestamp
+        ]
+      );
+
+      return {
+        commandId,
         deviceId,
         targetKey: input.targetKey,
         targetValue: input.targetValue,
         reason: input.reason,
         status: "applied",
-        requestedAt: new Date().toISOString(),
-        completedAt: new Date().toISOString()
-      };
-
-      updateControlState(device, input.targetKey, input.targetValue);
-      device.commands.unshift(command);
-
-      return command;
+        requestedAt: timestamp,
+        completedAt: timestamp
+      } satisfies Command;
     }
   };
 }
