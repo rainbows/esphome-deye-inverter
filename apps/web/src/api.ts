@@ -13,8 +13,9 @@ import {
   type CreateFirmwareReleaseInput,
   type HistoryWindow
 } from "../../../packages/contracts/src/index";
+import { getWebRuntimeConfig } from "../../../packages/config/src/index";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? getWebRuntimeConfig().apiBaseUrl;
 
 async function request<T>(path: string, init?: RequestInit, parser?: (input: unknown) => T): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {

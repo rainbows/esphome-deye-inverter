@@ -1,5 +1,6 @@
 #include "deye_agent_config.h"
 
+// Generated from deye.config.json by npm run firmware:sync-config
 static const deye_agent_config_t CONFIG = {
   .rs485 =
     {

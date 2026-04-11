@@ -1,5 +1,6 @@
 import mqtt, { type MqttClient } from "mqtt";
 
+import { getMqttRuntimeConfig } from "../../../../packages/config/src/index";
 import { decodeTelemetryMessage } from "./bridge";
 import { createAppStore } from "../data/store";
 
@@ -9,14 +10,15 @@ export type MqttConsumerOptions = {
 };
 
 export async function startMqttConsumer(options: MqttConsumerOptions = {}) {
+  const runtimeConfig = getMqttRuntimeConfig();
   const store = await createAppStore({
-    mode: process.env.DATABASE_MODE === "memory" ? "memory" : "postgres",
-    connectionString: process.env.DATABASE_URL
+    mode: runtimeConfig.database.mode,
+    connectionString: runtimeConfig.database.url
   });
 
-  const url = options.url ?? process.env.MQTT_URL ?? "mqtt://127.0.0.1:1883";
-  const topic = options.topic ?? process.env.MQTT_TOPIC_FILTER ?? "pv/v1/+/+/+/telemetry/raw";
-  const clientId = process.env.MQTT_CLIENT_ID ?? `deye-platform-consumer-${Math.random().toString(36).slice(2, 10)}`;
+  const url = options.url ?? runtimeConfig.url;
+  const topic = options.topic ?? runtimeConfig.topicFilter;
+  const clientId = runtimeConfig.clientId;
 
   const client = mqtt.connect(url, {
     clientId

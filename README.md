@@ -39,6 +39,10 @@ Installation & Presentation: https://youtu.be/iJjsA_MzmnE [PL]
 
 This repository now also contains a standalone web + API prototype backed by a real PostgreSQL server for local development.
 
+- main config file: [deye.config.json](deye.config.json)
+- backend, MQTT consumer, and web dev server now read defaults from that single file
+- `.env` values remain optional overrides when you need machine-specific secrets or ports
+
 - start the database: `npm run db:up`
 - start the broker: `npm run broker:up`
 - start both services: `npm run infra:up`
@@ -55,8 +59,12 @@ This repository now also contains a standalone web + API prototype backed by a r
 A standalone ESP-IDF firmware scaffold now lives in [apps/firmware/esp32](apps/firmware/esp32).
 
 - regenerate the compiled register catalog from the YAML source of truth: `npm run firmware:generate-profile`
+- sync firmware default board/cloud settings from [deye.config.json](deye.config.json): `npm run firmware:sync-config`
 - generated profile artifacts land in `apps/firmware/esp32/main/generated`
 - the scaffold already includes profile lookup helpers, contiguous Modbus batch planning, Modbus RTU/UART transport helpers, raw register decoders, a login-protected local Wi-Fi/debug web UI with OTA controls, MQTT raw/state/status publishing, a command consumer with safe single-register writes plus contract-aware validation, and OTA client hooks for backend-managed firmware rollouts
+- firmware still has two special files that stay separate from the root config:
+- [sdkconfig.defaults](apps/firmware/esp32/sdkconfig.defaults) for ESP-IDF build options
+- [partitions.csv](apps/firmware/esp32/partitions.csv) for OTA/storage flash layout
 
 ## 🎨 Home Assistant Visualization Examples
 

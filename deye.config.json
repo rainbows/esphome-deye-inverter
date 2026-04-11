@@ -1,0 +1,45 @@
+{
+  "api": {
+    "host": "0.0.0.0",
+    "port": 4010,
+    "baseUrl": ""
+  },
+  "web": {
+    "port": 4173,
+    "apiBaseUrl": ""
+  },
+  "database": {
+    "mode": "postgres",
+    "url": "postgresql://postgres:postgres@127.0.0.1:5432/deye_platform"
+  },
+  "mqtt": {
+    "url": "mqtt://127.0.0.1:1883",
+    "topicFilter": "pv/v1/+/+/+/telemetry/raw",
+    "clientIdPrefix": "deye-platform-consumer"
+  },
+  "firmware": {
+    "rs485": {
+      "uartPort": 1,
+      "txPin": 17,
+      "rxPin": 18,
+      "flowControlPin": 21,
+      "baudRate": 9600,
+      "modbusAddress": 1,
+      "pollIntervalMs": 5000,
+      "responseTimeoutMs": 1200,
+      "interFrameDelayMs": 40,
+      "maxRegistersPerRequest": 40,
+      "uartRxBufferSize": 512
+    },
+    "scope": {
+      "tenantId": "tenant-solar-ops",
+      "siteId": "site-bangkok-demo",
+      "deviceId": "deye-gateway-01",
+      "profileKey": "deye_hybrid_1p_lv"
+    },
+    "mqtt": {
+      "brokerUrl": "mqtt://192.168.1.10:1883",
+      "topicFilter": "pv/v1/+/+/+/telemetry/raw"
+    }
+  }
+}

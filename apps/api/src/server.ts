@@ -1,19 +1,19 @@
+import { getApiRuntimeConfig } from "../../../packages/config/src/index";
+
 import { createApp } from "./app";
 
-const port = Number(process.env.PORT ?? 4010);
-const host = process.env.HOST ?? "0.0.0.0";
-const databaseMode = process.env.DATABASE_MODE === "memory" ? "memory" : "postgres";
+const runtimeConfig = getApiRuntimeConfig();
 
 async function start() {
   const app = await createApp({
     database: {
-      mode: databaseMode,
-      connectionString: process.env.DATABASE_URL
+      mode: runtimeConfig.database.mode,
+      connectionString: runtimeConfig.database.url
     }
   });
 
-  await app.listen({ port, host });
-  console.log(`API listening on http://${host}:${port} using ${databaseMode}`);
+  await app.listen({ port: runtimeConfig.port, host: runtimeConfig.host });
+  console.log(`API listening on http://${runtimeConfig.host}:${runtimeConfig.port} using ${runtimeConfig.database.mode}`);
 }
 
 start().catch((error) => {

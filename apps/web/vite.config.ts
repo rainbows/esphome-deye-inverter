@@ -4,16 +4,19 @@ import { dirname, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+import { getWebRuntimeConfig } from "../../packages/config/src/index";
+
 const currentDir = dirname(fileURLToPath(import.meta.url));
+const runtimeConfig = getWebRuntimeConfig();
 
 export default defineConfig({
   root: currentDir,
   plugins: [react()],
   server: {
-    port: 4173,
+    port: runtimeConfig.port,
     proxy: {
-      "/v1": "http://localhost:4010",
-      "/health": "http://localhost:4010"
+      "/v1": `http://localhost:${runtimeConfig.apiPort}`,
+      "/health": `http://localhost:${runtimeConfig.apiPort}`
     }
   },
   resolve: {
