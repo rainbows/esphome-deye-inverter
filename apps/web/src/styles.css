@@ -1318,6 +1318,45 @@ input {
   color: #4e5d6b;
 }
 
+.ota-panel {
+  display: grid;
+  gap: 18px;
+}
+
+.ota-grid,
+.ota-lists {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ota-card {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, rgba(248, 251, 255, 0.98), rgba(243, 247, 255, 0.96));
+  border: 1px solid rgba(18, 33, 48, 0.06);
+}
+
+.ota-card h3 {
+  margin: 0;
+}
+
+.ota-card input,
+.ota-card select {
+  width: 100%;
+  border: 1px solid rgba(24, 40, 56, 0.12);
+  border-radius: 16px;
+  padding: 14px 16px;
+  background: white;
+  color: #1b2c3a;
+}
+
+.ota-action {
+  justify-self: start;
+}
+
 @media (max-width: 1080px) {
   .dashboard-topbar,
   .dashboard-grid-hero,
@@ -1329,6 +1368,11 @@ input {
 
   .summary-metrics,
   .summary-strip {
+    grid-template-columns: 1fr;
+  }
+
+  .ota-grid,
+  .ota-lists {
     grid-template-columns: 1fr;
   }
 

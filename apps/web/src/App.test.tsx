@@ -120,6 +120,39 @@ const commandsPayload = {
   commands: []
 };
 
+const otaSummaryPayload = {
+  deviceId: "deye-gateway-01",
+  currentVersion: "0.1.0-dev",
+  channel: "stable",
+  releases: [
+    {
+      releaseId: "rel-esp32-ota-001",
+      profileKey: "deye_hybrid_1p_lv",
+      version: "0.2.0",
+      artifactUrl: "https://downloads.example.com/firmware/deye-edge-agent-0.2.0.bin",
+      checksum: "sha256-demo-build-001",
+      notes: "Adds local management UI and OTA plumbing.",
+      channel: "stable",
+      mandatory: false,
+      status: "active",
+      createdAt: new Date().toISOString()
+    }
+  ],
+  deployments: [
+    {
+      deploymentId: "dep-ota-001",
+      deviceId: "deye-gateway-01",
+      releaseId: "rel-esp32-ota-001",
+      targetVersion: "0.2.0",
+      status: "queued",
+      requestedAt: new Date().toISOString(),
+      startedAt: null,
+      completedAt: null,
+      lastError: null
+    }
+  ]
+};
+
 const historyPayload = {
   deviceId: "deye-gateway-01",
   window: "24h",
@@ -205,6 +238,49 @@ describe("App", () => {
         );
       }
 
+      if (url.includes("/ota/releases") && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              releaseId: "rel-created-001",
+              profileKey: "deye_hybrid_1p_lv",
+              version: "0.2.1",
+              artifactUrl: "https://downloads.example.com/firmware/deye-edge-agent-0.2.1.bin",
+              checksum: null,
+              notes: "Adds captive portal polish and OTA retries",
+              channel: "stable",
+              mandatory: false,
+              status: "active",
+              createdAt: new Date().toISOString()
+            }),
+            { status: 201 }
+          )
+        );
+      }
+
+      if (url.includes("/ota/deployments") && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              deploymentId: "dep-created-001",
+              deviceId: "deye-gateway-01",
+              releaseId: "rel-esp32-ota-001",
+              targetVersion: "0.2.0",
+              status: "queued",
+              requestedAt: new Date().toISOString(),
+              startedAt: null,
+              completedAt: null,
+              lastError: null
+            }),
+            { status: 201 }
+          )
+        );
+      }
+
+      if (url.includes("/v1/devices/deye-gateway-01/ota")) {
+        return Promise.resolve(new Response(JSON.stringify(otaSummaryPayload), { status: 200 }));
+      }
+
       if (url.includes("/commands") && init?.method === "POST") {
         return Promise.resolve(
           new Response(
@@ -261,6 +337,8 @@ describe("App", () => {
     expect(screen.getAllByText("Grid").length).toBeGreaterThan(0);
     expect(screen.getByText("System Work Mode")).toBeInTheDocument();
     expect(screen.getByText("Battery Grid Charging")).toBeInTheDocument();
+    expect(screen.getByText("Firmware rollout manager")).toBeInTheDocument();
+    expect(screen.getByText("Device deployments")).toBeInTheDocument();
   });
 
   it("lets the user switch history categories and choose a day from the popup date picker", async () => {

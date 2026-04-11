@@ -4,8 +4,13 @@ import {
   type CreateCommandInput,
   dashboardSchema,
   deviceStateSchema,
+  firmwareReleaseSchema,
   type HistoryAnchorDate,
   historyResponseSchema,
+  otaDeploymentSchema,
+  otaDeviceSummarySchema,
+  type AssignOtaReleaseInput,
+  type CreateFirmwareReleaseInput,
   type HistoryWindow
 } from "../../../packages/contracts/src/index";
 
@@ -59,5 +64,37 @@ export async function createDeviceCommand(deviceId: string, input: CreateCommand
       method: "POST",
       body: JSON.stringify(input)
     }
+  );
+}
+
+export function getFirmwareReleases(profileKey?: string, channel?: string) {
+  const params = new URLSearchParams();
+  if (profileKey) {
+    params.set("profileKey", profileKey);
+  }
+  if (channel) {
+    params.set("channel", channel);
+  }
+
+  return request(
+    `/v1/ota/releases${params.size > 0 ? `?${params.toString()}` : ""}`,
+    undefined,
+    (input) => firmwareReleaseSchema.array().parse(input)
+  );
+}
+
+export function createFirmwareRelease(input: CreateFirmwareReleaseInput) {
+  return request("/v1/ota/releases", { method: "POST", body: JSON.stringify(input) }, (payload) =>
+    firmwareReleaseSchema.parse(payload)
+  );
+}
+
+export function getDeviceOtaSummary(deviceId: string) {
+  return request(`/v1/devices/${deviceId}/ota`, undefined, (input) => otaDeviceSummarySchema.parse(input));
+}
+
+export function assignDeviceOtaRelease(deviceId: string, input: AssignOtaReleaseInput) {
+  return request(`/v1/devices/${deviceId}/ota/deployments`, { method: "POST", body: JSON.stringify(input) }, (payload) =>
+    otaDeploymentSchema.parse(payload)
   );
 }

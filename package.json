@@ -10,6 +10,7 @@
     "db:down": "docker compose down",
     "db:logs": "docker compose logs postgres --tail=100",
     "broker:logs": "docker compose logs emqx --tail=100",
+    "firmware:generate-profile": "node --import tsx tools/generate-firmware-profile.ts",
     "dev:api": "tsx watch apps/api/src/server.ts",
     "dev:mqtt": "tsx watch apps/api/src/mqtt-worker.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
@@ -31,6 +32,7 @@
     "react": "^19.1.0",
     "react-chartjs-2": "^5.3.1",
     "react-dom": "^19.1.0",
+    "yaml": "^2.8.3",
     "zod": "^3.24.4"
   },
   "devDependencies": {

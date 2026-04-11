@@ -186,3 +186,77 @@ export const telemetryIngestResultSchema = z.object({
   updatedAt: z.string()
 });
 export type TelemetryIngestResult = z.infer<typeof telemetryIngestResultSchema>;
+
+export const firmwareReleaseStatusSchema = z.enum(["draft", "active", "retired"]);
+export type FirmwareReleaseStatus = z.infer<typeof firmwareReleaseStatusSchema>;
+
+export const otaDeploymentStatusSchema = z.enum(["queued", "installing", "succeeded", "failed", "cancelled"]);
+export type OtaDeploymentStatus = z.infer<typeof otaDeploymentStatusSchema>;
+
+export const firmwareReleaseSchema = z.object({
+  releaseId: z.string(),
+  profileKey: z.string(),
+  version: z.string(),
+  artifactUrl: z.string(),
+  checksum: z.string().nullable(),
+  notes: z.string(),
+  channel: z.string(),
+  mandatory: z.boolean(),
+  status: firmwareReleaseStatusSchema,
+  createdAt: z.string()
+});
+export type FirmwareRelease = z.infer<typeof firmwareReleaseSchema>;
+
+export const otaDeploymentSchema = z.object({
+  deploymentId: z.string(),
+  deviceId: z.string(),
+  releaseId: z.string(),
+  targetVersion: z.string(),
+  status: otaDeploymentStatusSchema,
+  requestedAt: z.string(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  lastError: z.string().nullable()
+});
+export type OtaDeployment = z.infer<typeof otaDeploymentSchema>;
+
+export const otaDeviceSummarySchema = z.object({
+  deviceId: z.string(),
+  currentVersion: z.string(),
+  channel: z.string(),
+  releases: z.array(firmwareReleaseSchema),
+  deployments: z.array(otaDeploymentSchema)
+});
+export type OtaDeviceSummary = z.infer<typeof otaDeviceSummarySchema>;
+
+export const otaAssignmentSchema = z.object({
+  deviceId: z.string(),
+  currentVersion: z.string(),
+  deployment: otaDeploymentSchema,
+  release: firmwareReleaseSchema
+});
+export type OtaAssignment = z.infer<typeof otaAssignmentSchema>;
+
+export const createFirmwareReleaseSchema = z.object({
+  profileKey: z.string(),
+  version: z.string(),
+  artifactUrl: z.string(),
+  checksum: z.string().nullable().optional(),
+  notes: z.string().min(4).max(500),
+  channel: z.string().min(2).max(32).default("stable"),
+  mandatory: z.boolean().default(false)
+});
+export type CreateFirmwareReleaseInput = z.infer<typeof createFirmwareReleaseSchema>;
+
+export const assignOtaReleaseSchema = z.object({
+  releaseId: z.string()
+});
+export type AssignOtaReleaseInput = z.infer<typeof assignOtaReleaseSchema>;
+
+export const otaStatusReportSchema = z.object({
+  deploymentId: z.string(),
+  status: otaDeploymentStatusSchema,
+  message: z.string().max(500).optional(),
+  currentVersion: z.string().optional()
+});
+export type OtaStatusReportInput = z.infer<typeof otaStatusReportSchema>;

@@ -1,7 +1,15 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 
-import { createCommandSchema, historyAnchorDateSchema, historyWindowSchema, telemetryIngestSchema } from "../../../packages/contracts/src/index";
+import {
+  assignOtaReleaseSchema,
+  createCommandSchema,
+  createFirmwareReleaseSchema,
+  historyAnchorDateSchema,
+  historyWindowSchema,
+  otaStatusReportSchema,
+  telemetryIngestSchema
+} from "../../../packages/contracts/src/index";
 import { type DatabaseOptions } from "./data/database";
 import { createAppStore } from "./data/store";
 
@@ -153,6 +161,96 @@ export async function createApp(options: CreateAppOptions = {}) {
         message: error instanceof Error ? error.message : "Command rejected"
       });
     }
+  });
+
+  app.get("/v1/ota/releases", async (request) => {
+    const query = request.query as { profileKey?: string; channel?: string };
+    return store.listFirmwareReleases(query.profileKey ?? null, query.channel ?? null);
+  });
+
+  app.post("/v1/ota/releases", async (request, reply) => {
+    const parsed = createFirmwareReleaseSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      return reply.code(400).send({
+        message: "Invalid firmware release payload",
+        issues: parsed.error.issues
+      });
+    }
+
+    const release = await store.createFirmwareRelease(parsed.data);
+    return reply.code(201).send(release);
+  });
+
+  app.get("/v1/devices/:deviceId/ota", async (request, reply) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const summary = await store.getDeviceOtaSummary(deviceId);
+
+    if (!summary) {
+      return reply.code(404).send({ message: "Device not found" });
+    }
+
+    return summary;
+  });
+
+  app.post("/v1/devices/:deviceId/ota/deployments", async (request, reply) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const parsed = assignOtaReleaseSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      return reply.code(400).send({
+        message: "Invalid OTA deployment payload",
+        issues: parsed.error.issues
+      });
+    }
+
+    try {
+      const deployment = await store.assignOtaRelease(deviceId, parsed.data);
+      if (!deployment) {
+        return reply.code(404).send({ message: "Device not found" });
+      }
+
+      return reply.code(201).send(deployment);
+    } catch (error) {
+      return reply.code(422).send({
+        message: error instanceof Error ? error.message : "Deployment rejected"
+      });
+    }
+  });
+
+  app.get("/v1/devices/:deviceId/ota/assignment", async (request, reply) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const assignment = await store.getLatestOtaAssignment(deviceId);
+
+    if (assignment === null) {
+      const summary = await store.getDeviceOtaSummary(deviceId);
+      if (!summary) {
+        return reply.code(404).send({ message: "Device not found" });
+      }
+
+      return reply.code(204).send();
+    }
+
+    return assignment;
+  });
+
+  app.post("/v1/devices/:deviceId/ota/report", async (request, reply) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const parsed = otaStatusReportSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      return reply.code(400).send({
+        message: "Invalid OTA status payload",
+        issues: parsed.error.issues
+      });
+    }
+
+    const deployment = await store.reportOtaStatus(deviceId, parsed.data);
+    if (!deployment) {
+      return reply.code(404).send({ message: "Device not found" });
+    }
+
+    return deployment;
   });
 
   return app;

@@ -125,4 +125,72 @@ describe("API", () => {
 
     await app.close();
   });
+
+  it("creates and assigns firmware releases, then accepts device OTA reports", async () => {
+    const app = await createApp({ database: { mode: "memory" } });
+
+    const createReleaseResponse = await app.inject({
+      method: "POST",
+      url: "/v1/ota/releases",
+      payload: {
+        profileKey: "deye_hybrid_1p_lv",
+        version: "0.2.1",
+        artifactUrl: "https://downloads.example.com/firmware/deye-edge-agent-0.2.1.bin",
+        checksum: null,
+        notes: "Adds captive portal polish and OTA retries",
+        channel: "stable",
+        mandatory: false
+      }
+    });
+
+    expect(createReleaseResponse.statusCode).toBe(201);
+    const releasePayload = createReleaseResponse.json();
+    expect(releasePayload.version).toBe("0.2.1");
+
+    const assignResponse = await app.inject({
+      method: "POST",
+      url: "/v1/devices/deye-gateway-01/ota/deployments",
+      payload: {
+        releaseId: releasePayload.releaseId
+      }
+    });
+
+    expect(assignResponse.statusCode).toBe(201);
+    const deploymentPayload = assignResponse.json();
+    expect(deploymentPayload.status).toBe("queued");
+
+    const assignmentResponse = await app.inject({
+      method: "GET",
+      url: "/v1/devices/deye-gateway-01/ota/assignment"
+    });
+
+    expect(assignmentResponse.statusCode).toBe(200);
+    const assignmentPayload = assignmentResponse.json();
+    expect(assignmentPayload.release.version).toBe("0.2.1");
+
+    const reportResponse = await app.inject({
+      method: "POST",
+      url: "/v1/devices/deye-gateway-01/ota/report",
+      payload: {
+        deploymentId: deploymentPayload.deploymentId,
+        status: "succeeded",
+        message: "Installed successfully",
+        currentVersion: "0.2.1"
+      }
+    });
+
+    expect(reportResponse.statusCode).toBe(200);
+    expect(reportResponse.json().status).toBe("succeeded");
+
+    const summaryResponse = await app.inject({
+      method: "GET",
+      url: "/v1/devices/deye-gateway-01/ota"
+    });
+
+    expect(summaryResponse.statusCode).toBe(200);
+    const summaryPayload = summaryResponse.json();
+    expect(summaryPayload.currentVersion).toBe("0.2.1");
+
+    await app.close();
+  });
 });

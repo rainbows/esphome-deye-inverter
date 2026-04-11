@@ -46,8 +46,10 @@ erDiagram
 
 - `device_profiles`: catalog of supported device profiles such as `deye_hybrid_1p_lv`
 - `devices`: one physical ESP32 edge agent per row
+  - current prototype stores `firmware_version` and `ota_channel` directly on the device row for fast OTA lookups
 - `assets`: inverter, battery, meter, or generator entities attached to a site
 - `firmware_releases`: signed firmware catalog
+- `ota_deployments`: per-device queued or active OTA assignment
 - `firmware_rollouts`: staged rollout definitions
 - `firmware_installations`: per-device rollout result and history
 
@@ -65,6 +67,7 @@ erDiagram
 
 - `commands`: remote actions requested by users or automation
 - `command_events`: ack, applied, rejected, timed_out, cancelled
+- `ota_deployments`: queued, installing, succeeded, failed, cancelled
 - `alerts`: current and historical incidents
 - `alert_events`: open, update, escalate, resolve
 - `audit_logs`: append-only security and business action log
@@ -87,6 +90,7 @@ erDiagram
 - `telemetry_15m(device_id, metric_key, bucket desc)`
 - `device_last_state(device_id, metric_key)`
 - `commands(device_id, status, created_at desc)`
+- `ota_deployments(device_id, requested_at desc)`
 - `alerts(device_id, status, opened_at desc)`
 
 ## Current State Versus Time-Series

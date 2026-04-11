@@ -64,6 +64,8 @@ This document defines the external and internal service responsibilities for the
 - stores release metadata and signatures
 - coordinates rollout groups
 - tracks installation progress and failures
+- serves the latest pending device assignment to the ESP32 OTA client
+- accepts device-side OTA install status reports
 
 ### Reporting Service
 
@@ -120,10 +122,12 @@ This document defines the external and internal service responsibilities for the
 
 ### OTA
 
-- `GET /v1/firmware/releases`
-- `POST /v1/firmware/releases`
-- `POST /v1/firmware/rollouts`
-- `GET /v1/firmware/rollouts/{rolloutId}`
+- `GET /v1/ota/releases`
+- `POST /v1/ota/releases`
+- `GET /v1/devices/{deviceId}/ota`
+- `POST /v1/devices/{deviceId}/ota/deployments`
+- `GET /v1/devices/{deviceId}/ota/assignment`
+- `POST /v1/devices/{deviceId}/ota/report`
 
 ## WebSocket Channels
 
@@ -207,6 +211,55 @@ Response:
 ```
 
 The frontend `Power Profile` date navigator should drive the `date` query parameter directly so operators can page through daily history without changing routes or reloading the full dashboard.
+
+## Example OTA Assignment Query
+
+`GET /v1/devices/{deviceId}/ota/assignment`
+
+Response:
+
+```json
+{
+  "deviceId": "deye-gateway-01",
+  "currentVersion": "0.1.0-dev",
+  "deployment": {
+    "deploymentId": "dep-ota-001",
+    "deviceId": "deye-gateway-01",
+    "releaseId": "rel-esp32-ota-001",
+    "targetVersion": "0.2.0",
+    "status": "queued",
+    "requestedAt": "2026-04-11T06:00:00Z",
+    "startedAt": null,
+    "completedAt": null,
+    "lastError": null
+  },
+  "release": {
+    "releaseId": "rel-esp32-ota-001",
+    "profileKey": "deye_hybrid_1p_lv",
+    "version": "0.2.0",
+    "artifactUrl": "https://downloads.example.com/firmware/deye-edge-agent-0.2.0.bin",
+    "checksum": "sha256-demo-build-001",
+    "notes": "Adds local management UI and OTA plumbing.",
+    "channel": "stable",
+    "mandatory": false,
+    "status": "active",
+    "createdAt": "2026-04-11T06:00:00Z"
+  }
+}
+```
+
+## Example OTA Status Report
+
+`POST /v1/devices/{deviceId}/ota/report`
+
+```json
+{
+  "deploymentId": "dep-ota-001",
+  "status": "succeeded",
+  "message": "Installed successfully",
+  "currentVersion": "0.2.0"
+}
+```
 
 ## Example Telemetry Ingest
 

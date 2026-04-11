@@ -1,13 +1,20 @@
 import type {
+  AssignOtaReleaseInput,
   Command,
   ControlDefinition,
+  CreateFirmwareReleaseInput,
   CreateCommandInput,
   Dashboard,
   DeviceState,
+  FirmwareRelease,
   HistoryAnchorDate,
   HistoryResponse,
   HistoryWindow,
   MetricSeries,
+  OtaAssignment,
+  OtaDeployment,
+  OtaDeviceSummary,
+  OtaStatusReportInput,
   StateMetric,
   TelemetryIngestInput,
   TelemetryIngestResult
@@ -59,6 +66,8 @@ type DeviceRow = QueryResultRow & {
   display_name: string;
   running_status: string;
   status: DeviceState["status"];
+  firmware_version: string;
+  ota_channel: string;
   updated_at: string;
 };
 
@@ -99,6 +108,31 @@ type CommandRow = QueryResultRow & {
   status: Command["status"];
   requested_at: string;
   completed_at: string | null;
+};
+
+type FirmwareReleaseRow = QueryResultRow & {
+  release_id: string;
+  profile_key: string;
+  version: string;
+  artifact_url: string;
+  checksum: string | null;
+  notes: string;
+  channel: string;
+  mandatory: boolean;
+  status: "draft" | "active" | "retired";
+  created_at: string;
+};
+
+type OtaDeploymentRow = QueryResultRow & {
+  deployment_id: string;
+  device_id: string;
+  release_id: string;
+  version: string;
+  status: "queued" | "installing" | "succeeded" | "failed" | "cancelled";
+  requested_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  last_error: string | null;
 };
 
 function serializeValue(value: ControlValue) {
@@ -187,6 +221,35 @@ function toCommand(row: CommandRow): Command {
     status: row.status,
     requestedAt: new Date(row.requested_at).toISOString(),
     completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+  };
+}
+
+function toFirmwareRelease(row: FirmwareReleaseRow): FirmwareRelease {
+  return {
+    releaseId: row.release_id,
+    profileKey: row.profile_key,
+    version: row.version,
+    artifactUrl: row.artifact_url,
+    checksum: row.checksum,
+    notes: row.notes,
+    channel: row.channel,
+    mandatory: row.mandatory,
+    status: row.status,
+    createdAt: new Date(row.created_at).toISOString()
+  };
+}
+
+function toOtaDeployment(row: OtaDeploymentRow): OtaDeployment {
+  return {
+    deploymentId: row.deployment_id,
+    deviceId: row.device_id,
+    releaseId: row.release_id,
+    targetVersion: row.version,
+    status: row.status,
+    requestedAt: new Date(row.requested_at).toISOString(),
+    startedAt: row.started_at ? new Date(row.started_at).toISOString() : null,
+    completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null,
+    lastError: row.last_error
   };
 }
 
@@ -319,10 +382,22 @@ async function seedDatabase(database: Database) {
           display_name,
           running_status,
           status,
+          firmware_version,
+          ota_channel,
           updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       `,
-      [device.deviceId, device.siteId, device.profileKey, device.displayName, device.runningStatus, device.status, device.updatedAt]
+      [
+        device.deviceId,
+        device.siteId,
+        device.profileKey,
+        device.displayName,
+        device.runningStatus,
+        device.status,
+        "0.1.0-dev",
+        "stable",
+        device.updatedAt
+      ]
     );
 
     for (const metric of device.metrics) {
@@ -413,6 +488,52 @@ async function seedDatabase(database: Database) {
       }
     }
   }
+
+  const releaseCreatedAt = "2026-04-11T06:00:00.000Z";
+  await database.pool.query(
+    `
+      INSERT INTO firmware_releases (
+        release_id,
+        profile_key,
+        version,
+        artifact_url,
+        checksum,
+        notes,
+        channel,
+        mandatory,
+        status,
+        created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    `,
+    [
+      "rel-esp32-ota-001",
+      "deye_hybrid_1p_lv",
+      "0.2.0",
+      "https://downloads.example.com/firmware/deye-edge-agent-0.2.0.bin",
+      "sha256-demo-build-001",
+      "Adds local management UI, Wi-Fi onboarding, RS485 debug, and OTA plumbing.",
+      "stable",
+      false,
+      "active",
+      releaseCreatedAt
+    ]
+  );
+
+  await database.pool.query(
+    `
+      INSERT INTO ota_deployments (
+        deployment_id,
+        device_id,
+        release_id,
+        status,
+        requested_at,
+        started_at,
+        completed_at,
+        last_error
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `,
+    ["dep-ota-001", seed.devices[0].deviceId, "rel-esp32-ota-001", "queued", releaseCreatedAt, null, null, null]
+  );
 }
 
 async function fetchSite(siteId: string, database: Database) {
@@ -428,6 +549,7 @@ async function fetchDevicesForSite(siteId: string, database: Database) {
   const result = await database.pool.query<DeviceRow>(
     `
       SELECT device_id, site_id, profile_key, display_name, running_status, status, updated_at
+      , firmware_version, ota_channel
       FROM devices
       WHERE site_id = $1
       ORDER BY device_id ASC
@@ -442,6 +564,7 @@ async function fetchDevice(deviceId: string, database: Database) {
   const result = await database.pool.query<DeviceRow>(
     `
       SELECT device_id, site_id, profile_key, display_name, running_status, status, updated_at
+      , firmware_version, ota_channel
       FROM devices
       WHERE device_id = $1
     `,
@@ -497,6 +620,126 @@ async function fetchControls(deviceId: string, database: Database) {
   );
 
   return result.rows.map(toControl);
+}
+
+async function fetchFirmwareReleases(database: Database, profileKey?: string | null, channel?: string | null) {
+  const params: unknown[] = [];
+  const clauses: string[] = [];
+
+  if (profileKey) {
+    params.push(profileKey);
+    clauses.push(`profile_key = $${params.length}`);
+  }
+
+  if (channel) {
+    params.push(channel);
+    clauses.push(`channel = $${params.length}`);
+  }
+
+  const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const result = await database.pool.query<FirmwareReleaseRow>(
+    `
+      SELECT
+        release_id,
+        profile_key,
+        version,
+        artifact_url,
+        checksum,
+        notes,
+        channel,
+        mandatory,
+        status,
+        created_at
+      FROM firmware_releases
+      ${whereClause}
+      ORDER BY created_at DESC
+    `,
+    params
+  );
+
+  return result.rows.map(toFirmwareRelease);
+}
+
+async function fetchDeviceOtaDeployments(deviceId: string, database: Database) {
+  const result = await database.pool.query<OtaDeploymentRow>(
+    `
+      SELECT
+        deployments.deployment_id,
+        deployments.device_id,
+        deployments.release_id,
+        releases.version,
+        deployments.status,
+        deployments.requested_at,
+        deployments.started_at,
+        deployments.completed_at,
+        deployments.last_error
+      FROM ota_deployments AS deployments
+      INNER JOIN firmware_releases AS releases
+        ON releases.release_id = deployments.release_id
+      WHERE deployments.device_id = $1
+      ORDER BY deployments.requested_at DESC
+    `,
+    [deviceId]
+  );
+
+  return result.rows.map(toOtaDeployment);
+}
+
+async function fetchLatestOtaAssignment(deviceId: string, database: Database) {
+  const result = await database.pool.query<OtaDeploymentRow &
+    FirmwareReleaseRow & {
+      release_status: FirmwareRelease["status"];
+    }>(
+    `
+      SELECT
+        deployments.deployment_id,
+        deployments.device_id,
+        deployments.release_id,
+        releases.version,
+        deployments.status,
+        deployments.requested_at,
+        deployments.started_at,
+        deployments.completed_at,
+        deployments.last_error,
+        releases.profile_key,
+        releases.artifact_url,
+        releases.checksum,
+        releases.notes,
+        releases.channel,
+        releases.mandatory,
+        releases.status AS release_status,
+        releases.created_at
+      FROM ota_deployments AS deployments
+      INNER JOIN firmware_releases AS releases
+        ON releases.release_id = deployments.release_id
+      WHERE deployments.device_id = $1
+        AND deployments.status IN ('queued', 'installing')
+      ORDER BY deployments.requested_at DESC
+      LIMIT 1
+    `,
+    [deviceId]
+  );
+
+  const row = result.rows[0];
+  if (!row) {
+    return null;
+  }
+
+  const deployment = toOtaDeployment(row);
+  const release = toFirmwareRelease({
+    release_id: row.release_id,
+    profile_key: row.profile_key,
+    version: row.version,
+    artifact_url: row.artifact_url,
+    checksum: row.checksum,
+    notes: row.notes,
+    channel: row.channel,
+    mandatory: row.mandatory,
+    status: row.release_status ?? "active",
+    created_at: row.created_at
+  } as FirmwareReleaseRow);
+
+  return { deployment, release };
 }
 
 async function fetchRecentSeries(deviceId: string, database: Database, metricKey?: string | null) {
@@ -1288,6 +1531,199 @@ export async function createAppStore(options: DatabaseOptions = {}) {
         storedSeries,
         updatedAt
       };
+    },
+
+    async listFirmwareReleases(profileKey?: string | null, channel?: string | null) {
+      return fetchFirmwareReleases(database, profileKey, channel);
+    },
+
+    async createFirmwareRelease(input: CreateFirmwareReleaseInput) {
+      const releaseId = `rel-${Date.now()}`;
+      const createdAt = new Date().toISOString();
+
+      await database.pool.query(
+        `
+          INSERT INTO firmware_releases (
+            release_id,
+            profile_key,
+            version,
+            artifact_url,
+            checksum,
+            notes,
+            channel,
+            mandatory,
+            status,
+            created_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `,
+        [
+          releaseId,
+          input.profileKey,
+          input.version,
+          input.artifactUrl,
+          input.checksum ?? null,
+          input.notes,
+          input.channel,
+          input.mandatory,
+          "active",
+          createdAt
+        ]
+      );
+
+      const [release] = await fetchFirmwareReleases(database, input.profileKey, input.channel);
+      return release?.releaseId === releaseId
+        ? release
+        : ({
+            releaseId,
+            profileKey: input.profileKey,
+            version: input.version,
+            artifactUrl: input.artifactUrl,
+            checksum: input.checksum ?? null,
+            notes: input.notes,
+            channel: input.channel,
+            mandatory: input.mandatory,
+            status: "active",
+            createdAt
+          } satisfies FirmwareRelease);
+    },
+
+    async getDeviceOtaSummary(deviceId: string): Promise<OtaDeviceSummary | null> {
+      const device = await fetchDevice(deviceId, database);
+      if (!device) {
+        return null;
+      }
+
+      const [releases, deployments] = await Promise.all([
+        fetchFirmwareReleases(database, device.profile_key, device.ota_channel),
+        fetchDeviceOtaDeployments(deviceId, database)
+      ]);
+
+      return {
+        deviceId,
+        currentVersion: device.firmware_version,
+        channel: device.ota_channel,
+        releases,
+        deployments
+      };
+    },
+
+    async assignOtaRelease(deviceId: string, input: AssignOtaReleaseInput) {
+      const device = await fetchDevice(deviceId, database);
+      if (!device) {
+        return null;
+      }
+
+      const releaseResult = await database.pool.query<FirmwareReleaseRow>(
+        `
+          SELECT
+            release_id,
+            profile_key,
+            version,
+            artifact_url,
+            checksum,
+            notes,
+            channel,
+            mandatory,
+            status,
+            created_at
+          FROM firmware_releases
+          WHERE release_id = $1
+        `,
+        [input.releaseId]
+      );
+
+      const release = releaseResult.rows[0];
+      if (!release) {
+        throw new Error(`Unknown firmware release: ${input.releaseId}`);
+      }
+
+      const deploymentId = `dep-${Date.now()}`;
+      const requestedAt = new Date().toISOString();
+
+      await database.pool.query(
+        `
+          INSERT INTO ota_deployments (
+            deployment_id,
+            device_id,
+            release_id,
+            status,
+            requested_at,
+            started_at,
+            completed_at,
+            last_error
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `,
+        [deploymentId, deviceId, input.releaseId, "queued", requestedAt, null, null, null]
+      );
+
+      return {
+        deploymentId,
+        deviceId,
+        releaseId: input.releaseId,
+        targetVersion: release.version,
+        status: "queued",
+        requestedAt,
+        startedAt: null,
+        completedAt: null,
+        lastError: null
+      } satisfies OtaDeployment;
+    },
+
+    async getLatestOtaAssignment(deviceId: string): Promise<OtaAssignment | null> {
+      const device = await fetchDevice(deviceId, database);
+      if (!device) {
+        return null;
+      }
+
+      const assignment = await fetchLatestOtaAssignment(deviceId, database);
+      if (!assignment) {
+        return null;
+      }
+
+      return {
+        deviceId,
+        currentVersion: device.firmware_version,
+        deployment: assignment.deployment,
+        release: assignment.release
+      };
+    },
+
+    async reportOtaStatus(deviceId: string, input: OtaStatusReportInput) {
+      const device = await fetchDevice(deviceId, database);
+      if (!device) {
+        return null;
+      }
+
+      const timestamp = new Date().toISOString();
+      const startedAt = input.status === "installing" ? timestamp : null;
+      const completedAt = input.status === "succeeded" || input.status === "failed" || input.status === "cancelled" ? timestamp : null;
+
+      await database.pool.query(
+        `
+          UPDATE ota_deployments
+          SET
+            status = $3,
+            started_at = COALESCE($4, started_at),
+            completed_at = COALESCE($5, completed_at),
+            last_error = $6
+          WHERE deployment_id = $1 AND device_id = $2
+        `,
+        [input.deploymentId, deviceId, input.status, startedAt, completedAt, input.message ?? null]
+      );
+
+      if (input.currentVersion) {
+        await database.pool.query(
+          `
+            UPDATE devices
+            SET firmware_version = $2, updated_at = $3
+            WHERE device_id = $1
+          `,
+          [deviceId, input.currentVersion, timestamp]
+        );
+      }
+
+      const summary = await fetchDeviceOtaDeployments(deviceId, database);
+      return summary.find((deployment) => deployment.deploymentId === input.deploymentId) ?? null;
     },
 
     async createCommand(deviceId: string, input: CreateCommandInput) {

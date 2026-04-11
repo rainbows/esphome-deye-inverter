@@ -10,3 +10,6 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+apps/firmware/esp32/build/
+apps/firmware/esp32/sdkconfig
+.vscode/

@@ -50,6 +50,14 @@ This repository now also contains a standalone web + API prototype backed by a r
 - default MQTT URL: `mqtt://127.0.0.1:1883`
 - copy settings from [.env.example](.env.example) if you want to override connection details
 
+## 🔧 ESP32 Firmware
+
+A standalone ESP-IDF firmware scaffold now lives in [apps/firmware/esp32](apps/firmware/esp32).
+
+- regenerate the compiled register catalog from the YAML source of truth: `npm run firmware:generate-profile`
+- generated profile artifacts land in `apps/firmware/esp32/main/generated`
+- the scaffold already includes profile lookup helpers, contiguous Modbus batch planning, Modbus RTU/UART transport helpers, raw register decoders, a login-protected local Wi-Fi/debug web UI with OTA controls, MQTT raw/state/status publishing, a command consumer with safe single-register writes plus contract-aware validation, and OTA client hooks for backend-managed firmware rollouts
+
 ## 🎨 Home Assistant Visualization Examples
 
 The integration works seamlessly with the **[Sunsynk Power Flow Card](https://github.com/slipx06/sunsynk-power-flow-card)** by [slipx06](https://github.com/slipx06), providing an elegant visualization of energy flow in your photovoltaic system. Below are example card configurations available for 3-phase inverters:

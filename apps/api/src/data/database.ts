@@ -52,6 +52,8 @@ const MIGRATIONS: Migration[] = [
       display_name TEXT NOT NULL,
       running_status TEXT NOT NULL,
       status TEXT NOT NULL,
+      firmware_version TEXT NOT NULL DEFAULT '0.1.0-dev',
+      ota_channel TEXT NOT NULL DEFAULT 'stable',
       updated_at TIMESTAMPTZ NOT NULL
     );
   `,
@@ -214,6 +216,51 @@ const MIGRATIONS: Migration[] = [
       `
     CREATE INDEX IF NOT EXISTS idx_telemetry_rollup_15m_device_metric_time
       ON telemetry_rollup_15m (device_id, metric_key, bucket_time DESC);
+  `
+    ]
+  },
+  {
+    version: "004_ota_management",
+    statements: [
+      `
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS firmware_version TEXT NOT NULL DEFAULT '0.1.0-dev';
+  `,
+      `
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS ota_channel TEXT NOT NULL DEFAULT 'stable';
+  `,
+      `
+    CREATE TABLE IF NOT EXISTS firmware_releases (
+      release_id TEXT PRIMARY KEY,
+      profile_key TEXT NOT NULL,
+      version TEXT NOT NULL,
+      artifact_url TEXT NOT NULL,
+      checksum TEXT,
+      notes TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      mandatory BOOLEAN NOT NULL DEFAULT false,
+      status TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL
+    );
+  `,
+      `
+    CREATE TABLE IF NOT EXISTS ota_deployments (
+      deployment_id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
+      release_id TEXT NOT NULL REFERENCES firmware_releases(release_id) ON DELETE CASCADE,
+      status TEXT NOT NULL,
+      requested_at TIMESTAMPTZ NOT NULL,
+      started_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ,
+      last_error TEXT
+    );
+  `,
+      `
+    CREATE INDEX IF NOT EXISTS idx_firmware_releases_profile_channel
+      ON firmware_releases (profile_key, channel, created_at DESC);
+  `,
+      `
+    CREATE INDEX IF NOT EXISTS idx_ota_deployments_device_requested
+      ON ota_deployments (device_id, requested_at DESC);
   `
     ]
   }

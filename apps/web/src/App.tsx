@@ -12,16 +12,29 @@ import {
 import { Line } from "react-chartjs-2";
 
 import type {
+  AssignOtaReleaseInput,
   Command,
+  CreateFirmwareReleaseInput,
   CreateCommandInput,
   Dashboard,
   DeviceState,
+  FirmwareRelease,
   HistoryAnchorDate,
   HistoryResolution,
   HistoryWindow,
-  MetricSeries
+  MetricSeries,
+  OtaDeviceSummary
 } from "../../../packages/contracts/src/index";
-import { createDeviceCommand, getDashboard, getDeviceCommands, getDeviceState, getHistoricalSeries } from "./api";
+import {
+  assignDeviceOtaRelease,
+  createDeviceCommand,
+  createFirmwareRelease,
+  getDashboard,
+  getDeviceCommands,
+  getDeviceOtaSummary,
+  getDeviceState,
+  getHistoricalSeries
+} from "./api";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler);
 
@@ -1171,10 +1184,144 @@ function ControlPanel({
   );
 }
 
+function OtaManagerPanel({
+  summary,
+  onAssign,
+  onCreateRelease
+}: {
+  summary: OtaDeviceSummary;
+  onAssign: (input: AssignOtaReleaseInput) => Promise<void>;
+  onCreateRelease: (input: CreateFirmwareReleaseInput) => Promise<void>;
+}) {
+  const [selectedReleaseId, setSelectedReleaseId] = useState(summary.releases[0]?.releaseId ?? "");
+  const [releaseVersion, setReleaseVersion] = useState("");
+  const [artifactUrl, setArtifactUrl] = useState("");
+  const [releaseNotes, setReleaseNotes] = useState("OTA package published from ops dashboard");
+  const [busy, setBusy] = useState<"assign" | "create" | null>(null);
+
+  useEffect(() => {
+    if (!summary.releases.some((release) => release.releaseId === selectedReleaseId)) {
+      setSelectedReleaseId(summary.releases[0]?.releaseId ?? "");
+    }
+  }, [selectedReleaseId, summary.releases]);
+
+  async function handleAssign() {
+    if (!selectedReleaseId) {
+      return;
+    }
+
+    setBusy("assign");
+    try {
+      await onAssign({ releaseId: selectedReleaseId });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCreateRelease() {
+    if (!releaseVersion || !artifactUrl) {
+      return;
+    }
+
+    setBusy("create");
+    try {
+      await onCreateRelease({
+        profileKey: "deye_hybrid_1p_lv",
+        version: releaseVersion,
+        artifactUrl,
+        checksum: null,
+        notes: releaseNotes,
+        channel: summary.channel,
+        mandatory: false
+      });
+      setReleaseVersion("");
+      setArtifactUrl("");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section className="panel ota-panel">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">OTA Operations</p>
+          <h2>Firmware rollout manager</h2>
+        </div>
+        <span className="status-badge status-online">{summary.currentVersion}</span>
+      </div>
+
+      <p className="chart-description">
+        Device channel: <strong>{summary.channel}</strong>. Queue releases for the gateway, then let the ESP32 local agent check,
+        download, and report install status back to this service.
+      </p>
+
+      <div className="ota-grid">
+        <article className="ota-card">
+          <h3>Assign existing release</h3>
+          <select value={selectedReleaseId} onChange={(event) => setSelectedReleaseId(event.target.value)}>
+            {summary.releases.map((release) => (
+              <option key={release.releaseId} value={release.releaseId}>
+                {release.version} · {release.channel} · {release.status}
+              </option>
+            ))}
+          </select>
+          <button type="button" className="chip chip-active ota-action" disabled={!selectedReleaseId || busy !== null} onClick={handleAssign}>
+            {busy === "assign" ? "Assigning..." : "Assign To Device"}
+          </button>
+        </article>
+
+        <article className="ota-card">
+          <h3>Create new release</h3>
+          <input placeholder="0.2.1" value={releaseVersion} onChange={(event) => setReleaseVersion(event.target.value)} />
+          <input
+            placeholder="https://downloads.example.com/firmware/deye-edge-agent.bin"
+            value={artifactUrl}
+            onChange={(event) => setArtifactUrl(event.target.value)}
+          />
+          <input placeholder="Release notes" value={releaseNotes} onChange={(event) => setReleaseNotes(event.target.value)} />
+          <button type="button" className="chip chip-active ota-action" disabled={busy !== null || !releaseVersion || !artifactUrl} onClick={handleCreateRelease}>
+            {busy === "create" ? "Publishing..." : "Publish Release"}
+          </button>
+        </article>
+      </div>
+
+      <div className="ota-lists">
+        <article className="ota-card">
+          <h3>Release registry</h3>
+          <ul className="history-list">
+            {summary.releases.map((release: FirmwareRelease) => (
+              <li key={release.releaseId}>
+                <strong>{release.version}</strong>
+                <span>{release.status}</span>
+                <em>{release.notes}</em>
+              </li>
+            ))}
+          </ul>
+        </article>
+
+        <article className="ota-card">
+          <h3>Device deployments</h3>
+          <ul className="history-list">
+            {summary.deployments.map((deployment) => (
+              <li key={deployment.deploymentId}>
+                <strong>{deployment.targetVersion}</strong>
+                <span>{deployment.status}</span>
+                <em>{deployment.lastError ?? "Awaiting device check-in"}</em>
+              </li>
+            ))}
+          </ul>
+        </article>
+      </div>
+    </section>
+  );
+}
+
 export function App() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [deviceState, setDeviceState] = useState<DeviceState | null>(null);
   const [commands, setCommands] = useState<Command[]>([]);
+  const [otaSummary, setOtaSummary] = useState<OtaDeviceSummary | null>(null);
   const [historyCharts, setHistoryCharts] = useState<MetricSeries[]>([]);
   const [historyAnchorDate, setHistoryAnchorDate] = useState<HistoryAnchorDate>(todayAnchorDate);
   const [historyCategory, setHistoryCategory] = useState<MetricSeries["category"]>("flow");
@@ -1185,15 +1332,17 @@ export function App() {
   const historyWindow = DEFAULT_HISTORY_WINDOW;
 
   async function reload() {
-    const [nextDashboard, nextDeviceState, nextCommands] = await Promise.all([
+    const [nextDashboard, nextDeviceState, nextCommands, nextOtaSummary] = await Promise.all([
       getDashboard(SITE_ID),
       getDeviceState(PRIMARY_DEVICE_ID),
-      getDeviceCommands(PRIMARY_DEVICE_ID)
+      getDeviceCommands(PRIMARY_DEVICE_ID),
+      getDeviceOtaSummary(PRIMARY_DEVICE_ID)
     ]);
 
     setDashboard(nextDashboard);
     setDeviceState(nextDeviceState);
     setCommands(nextCommands.commands);
+    setOtaSummary(nextOtaSummary);
   }
 
   async function reloadHistory(category: MetricSeries["category"], window: HistoryWindow, anchorDate: HistoryAnchorDate) {
@@ -1231,11 +1380,21 @@ export function App() {
     await reloadHistory(historyCategory, historyWindow, historyAnchorDate);
   }
 
+  async function handleAssignOtaRelease(input: AssignOtaReleaseInput) {
+    await assignDeviceOtaRelease(PRIMARY_DEVICE_ID, input);
+    await reload();
+  }
+
+  async function handleCreateFirmwareRelease(input: CreateFirmwareReleaseInput) {
+    await createFirmwareRelease(input);
+    await reload();
+  }
+
   if (loading) {
     return <main className="shell loading">Loading fleet dashboard…</main>;
   }
 
-  if (error || !dashboard || !deviceState) {
+  if (error || !dashboard || !deviceState || !otaSummary) {
     return <main className="shell error">Failed to load dashboard: {error ?? "Unknown error"}</main>;
   }
 
@@ -1331,6 +1490,12 @@ export function App() {
               <DeviceOverviewCard state={deviceState} />
               <ControlPanel state={deviceState} commands={commands} onCreateCommand={handleCreateCommand} />
             </section>
+
+            <OtaManagerPanel
+              summary={otaSummary}
+              onAssign={handleAssignOtaRelease}
+              onCreateRelease={handleCreateFirmwareRelease}
+            />
           </div>
         </section>
       </section>
