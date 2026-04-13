@@ -1,10 +1,18 @@
 import {
+  type AdminSite,
   type Command,
+  type AuthSession,
   commandListSchema,
+  authSessionSchema,
   type CreateCommandInput,
+  createSiteSchema,
+  createTenantSchema,
   dashboardSchema,
   deviceStateSchema,
+  emailLoginSchema,
+  emailRegisterSchema,
   firmwareReleaseSchema,
+  googleLoginSchema,
   type HistoryAnchorDate,
   historyResponseSchema,
   otaDeploymentSchema,
@@ -19,6 +27,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? getWebRuntimeConfig().
 
 async function request<T>(path: string, init?: RequestInit, parser?: (input: unknown) => T): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(init?.headers ?? {})
@@ -27,7 +36,18 @@ async function request<T>(path: string, init?: RequestInit, parser?: (input: unk
   });
 
   if (!response.ok) {
-    throw new Error(`Request failed with status ${response.status}`);
+    let message = `Request failed with status ${response.status}`;
+
+    try {
+      const errorPayload = (await response.json()) as { message?: string };
+      if (typeof errorPayload?.message === "string" && errorPayload.message.length > 0) {
+        message = errorPayload.message;
+      }
+    } catch {
+      // Keep the default status-based message when the response body is empty or not JSON.
+    }
+
+    throw new Error(message);
   }
 
   const payload = (await response.json()) as unknown;
@@ -66,6 +86,40 @@ export async function createDeviceCommand(deviceId: string, input: CreateCommand
       body: JSON.stringify(input)
     }
   );
+}
+
+export function getAuthSession() {
+  return request("/v1/auth/session", undefined, (input) => authSessionSchema.parse(input));
+}
+
+export function registerWithEmail(input: { email: string; password: string; displayName: string }) {
+  return request<AuthSession>("/v1/auth/register", { method: "POST", body: JSON.stringify(emailRegisterSchema.parse(input)) }, (input) =>
+    authSessionSchema.parse(input)
+  );
+}
+
+export function loginWithEmail(input: { email: string; password: string }) {
+  return request<AuthSession>("/v1/auth/login", { method: "POST", body: JSON.stringify(emailLoginSchema.parse(input)) }, (input) =>
+    authSessionSchema.parse(input)
+  );
+}
+
+export function loginWithGoogle(credential: string) {
+  return request<AuthSession>("/v1/auth/google", { method: "POST", body: JSON.stringify(googleLoginSchema.parse({ credential })) }, (input) =>
+    authSessionSchema.parse(input)
+  );
+}
+
+export function logout() {
+  return request<{ ok: boolean }>("/v1/auth/logout", { method: "POST" });
+}
+
+export function createTenant(input: { name: string }) {
+  return request("/v1/admin/tenants", { method: "POST", body: JSON.stringify(createTenantSchema.parse(input)) });
+}
+
+export function createSite(input: { tenantId: string; name: string; timezone: string }) {
+  return request<AdminSite>("/v1/admin/sites", { method: "POST", body: JSON.stringify(createSiteSchema.parse(input)) });
 }
 
 export function getFirmwareReleases(profileKey?: string, channel?: string) {

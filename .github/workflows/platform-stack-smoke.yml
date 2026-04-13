@@ -1,0 +1,56 @@
+name: Platform Stack Smoke
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  stack-smoke:
+    name: Docker Stack + MQTT Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build project
+        run: npm run build
+
+      - name: Start full IoT stack
+        run: docker compose --profile iot up -d --build postgres api web emqx mqtt-worker
+
+      - name: Wait for API health
+        run: |
+          for attempt in $(seq 1 36); do
+            if curl -fsS http://127.0.0.1:4010/health >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "API did not become healthy in time"
+          exit 1
+
+      - name: Run MQTT smoke test
+        run: npm run smoke:iot
+
+      - name: Show stack status on failure
+        if: failure()
+        run: |
+          docker compose --profile iot ps
+          docker compose --profile iot logs web api postgres emqx mqtt-worker --tail=200
+
+      - name: Tear down stack
+        if: always()
+        run: docker compose --profile iot down -v

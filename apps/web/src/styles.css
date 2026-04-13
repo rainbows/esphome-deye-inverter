@@ -1475,3 +1475,152 @@ input {
     grid-template-columns: 1fr;
   }
 }
+
+.auth-shell {
+  display: grid;
+  place-items: center;
+}
+
+.auth-card {
+  width: min(560px, 100%);
+  margin: 0 auto;
+}
+
+.auth-copy,
+.auth-error {
+  color: #5f6f7e;
+}
+
+.auth-error {
+  color: #b42318;
+  margin: 0;
+}
+
+.auth-form {
+  display: grid;
+  gap: 14px;
+}
+
+.auth-tabs {
+  margin: 18px 0;
+}
+
+.auth-submit,
+.auth-google-button {
+  justify-content: center;
+  min-height: 44px;
+}
+
+.auth-google-wrapper {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  min-height: 48px;
+}
+
+.auth-google-wrapper-busy {
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.auth-google-hint {
+  font-size: 0.88rem;
+  color: #61727f;
+}
+
+.auth-divider {
+  position: relative;
+  margin: 18px 0;
+  text-align: center;
+}
+
+.auth-divider::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 1px;
+  background: rgba(21, 51, 69, 0.12);
+}
+
+.auth-divider span {
+  position: relative;
+  display: inline-block;
+  padding: 0 10px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #61727f;
+}
+
+.admin-panel {
+  margin-bottom: 18px;
+}
+
+.dashboard-ops-panel {
+  margin-bottom: 18px;
+}
+
+.dashboard-ops-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.admin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.admin-nav,
+.admin-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.admin-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 18px;
+  background: rgba(248, 251, 255, 0.82);
+  border: 1px solid rgba(123, 150, 173, 0.18);
+}
+
+.admin-card h3 {
+  margin: 0;
+  font-size: 1.02rem;
+}
+
+.admin-card select,
+.admin-card input {
+  width: 100%;
+}
+
+.admin-page {
+  margin-top: 18px;
+}
+
+.admin-page-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 0.92fr) minmax(300px, 0.88fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.admin-page-form {
+  padding: 18px;
+  border-radius: 20px;
+  background: rgba(248, 251, 255, 0.86);
+  border: 1px solid rgba(123, 150, 173, 0.18);
+}
+
+.admin-page-summary {
+  min-height: 100%;
+}
+
+@media (max-width: 1100px) {
+  .admin-grid,
+  .admin-page-grid {
+    grid-template-columns: 1fr;
+  }
+}

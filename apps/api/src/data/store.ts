@@ -1,15 +1,27 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+
 import type {
+  AdminSite,
   AssignOtaReleaseInput,
+  AuthProvider,
+  AuthSession,
+  AuthUser,
   Command,
   ControlDefinition,
+  CreateSiteInput,
   CreateFirmwareReleaseInput,
+  CreateTenantInput,
   CreateCommandInput,
   Dashboard,
   DeviceState,
+  EmailLoginInput,
+  EmailRegisterInput,
   FirmwareRelease,
+  GoogleLoginInput,
   HistoryAnchorDate,
   HistoryResponse,
   HistoryWindow,
+  Membership,
   MetricSeries,
   OtaAssignment,
   OtaDeployment,
@@ -32,6 +44,9 @@ const HISTORY_WINDOW_MINUTES: Record<HistoryWindow, number> = {
 };
 
 const RECENT_POINT_RETENTION_HOURS = 48;
+const DEMO_ADMIN_EMAIL = "admin@example.com";
+const DEMO_ADMIN_PASSWORD = "password123";
+const DEMO_ADMIN_NAME = "Solar Admin";
 
 type MetricRow = QueryResultRow & {
   device_id: string;
@@ -76,6 +91,26 @@ type SiteRow = QueryResultRow & {
   tenant_id: string;
   name: string;
   timezone: string;
+  created_at?: string;
+};
+
+type TenantRow = QueryResultRow & {
+  tenant_id: string;
+  name: string;
+  created_at: string;
+};
+
+type UserRow = QueryResultRow & {
+  user_id: string;
+  email: string;
+  display_name: string;
+  provider: AuthProvider;
+  created_at: string;
+};
+
+type MembershipRow = QueryResultRow & {
+  tenant_id: string;
+  role: Membership["role"];
 };
 
 type SeriesMetaRow = QueryResultRow & {
@@ -253,6 +288,61 @@ function toOtaDeployment(row: OtaDeploymentRow): OtaDeployment {
   };
 }
 
+function createId(prefix: string) {
+  return `${prefix}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+}
+
+function hashPassword(password: string) {
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password: string, storedHash: string) {
+  const [salt, expectedHash] = storedHash.split(":");
+  if (!salt || !expectedHash) {
+    return false;
+  }
+
+  const actualHash = scryptSync(password, salt, 64).toString("hex");
+  return timingSafeEqual(Buffer.from(actualHash, "hex"), Buffer.from(expectedHash, "hex"));
+}
+
+function toTenant(row: TenantRow) {
+  return {
+    tenantId: row.tenant_id,
+    name: row.name,
+    createdAt: new Date(row.created_at).toISOString()
+  };
+}
+
+function toAdminSite(row: SiteRow): AdminSite {
+  return {
+    siteId: row.site_id,
+    tenantId: row.tenant_id,
+    name: row.name,
+    timezone: row.timezone,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString()
+  };
+}
+
+function toAuthUser(row: UserRow): AuthUser {
+  return {
+    userId: row.user_id,
+    email: row.email,
+    displayName: row.display_name,
+    provider: row.provider,
+    createdAt: new Date(row.created_at).toISOString()
+  };
+}
+
+function toMembership(row: MembershipRow): Membership {
+  return {
+    tenantId: row.tenant_id,
+    role: row.role
+  };
+}
+
 function buildMetricMap(metrics: StateMetric[]) {
   return new Map(metrics.map((metric) => [metric.key, metric]));
 }
@@ -357,192 +447,327 @@ function toBucketTime(timestamp: string, bucketMinutes: number) {
 
 async function seedDatabase(database: Database) {
   const existingSiteResult = await database.pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM sites");
-
-  if (Number(existingSiteResult.rows[0]?.count ?? "0") > 0) {
-    return;
-  }
-
   const seed = buildDemoSiteSeed();
 
-  await database.pool.query(
-    `
-      INSERT INTO sites (site_id, tenant_id, name, timezone)
-      VALUES ($1, $2, $3, $4)
-    `,
-    [seed.siteId, seed.tenantId, seed.name, seed.timezone]
-  );
-
-  for (const device of seed.devices) {
+  if (Number(existingSiteResult.rows[0]?.count ?? "0") === 0) {
     await database.pool.query(
       `
-        INSERT INTO devices (
-          device_id,
-          site_id,
+        INSERT INTO tenants (tenant_id, name)
+        VALUES ($1, $2)
+      `,
+      [seed.tenantId, "Solar Ops Demo"]
+    );
+
+    await database.pool.query(
+      `
+        INSERT INTO sites (site_id, tenant_id, name, timezone)
+        VALUES ($1, $2, $3, $4)
+      `,
+      [seed.siteId, seed.tenantId, seed.name, seed.timezone]
+    );
+
+    for (const device of seed.devices) {
+      await database.pool.query(
+        `
+          INSERT INTO devices (
+            device_id,
+            site_id,
+            profile_key,
+            display_name,
+            running_status,
+            status,
+            firmware_version,
+            ota_channel,
+            updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        `,
+        [
+          device.deviceId,
+          device.siteId,
+          device.profileKey,
+          device.displayName,
+          device.runningStatus,
+          device.status,
+          "0.1.0-dev",
+          "stable",
+          device.updatedAt
+        ]
+      );
+
+      for (const metric of device.metrics) {
+        const serialized = serializeValue(metric.value);
+
+        await database.pool.query(
+          `
+            INSERT INTO device_metrics (
+              device_id,
+              metric_key,
+              label,
+              unit,
+              kind,
+              value_num,
+              value_bool,
+              value_text,
+              quality,
+              updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          `,
+          [
+            device.deviceId,
+            metric.key,
+            metric.label,
+            metric.unit,
+            metric.kind,
+            serialized.valueNum,
+            serialized.valueBool,
+            serialized.valueText,
+            metric.quality,
+            metric.updatedAt
+          ]
+        );
+      }
+
+      for (const control of device.controls) {
+        const serialized = serializeValue(control.currentValue);
+
+        await database.pool.query(
+          `
+            INSERT INTO device_controls (
+              device_id,
+              control_key,
+              label,
+              description,
+              input_kind,
+              current_value_type,
+              current_value_num,
+              current_value_bool,
+              current_value_text,
+              options_json
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          `,
+          [
+            device.deviceId,
+            control.key,
+            control.label,
+            control.description,
+            control.input,
+            serialized.valueType,
+            serialized.valueNum,
+            serialized.valueBool,
+            serialized.valueText,
+            control.options ? JSON.stringify(control.options) : null
+          ]
+        );
+      }
+
+      for (const series of device.baseSeries) {
+        await database.pool.query(
+          `
+            INSERT INTO metric_series (device_id, metric_key, label, category, unit)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (device_id, metric_key) DO NOTHING
+          `,
+          [device.deviceId, series.metricKey, series.label, series.category, series.unit]
+        );
+
+        for (const point of series.points) {
+          await database.pool.query(
+            `
+              INSERT INTO metric_recent_points (device_id, metric_key, point_time, value)
+              VALUES ($1, $2, $3, $4)
+              ON CONFLICT (device_id, metric_key, point_time) DO NOTHING
+            `,
+            [device.deviceId, series.metricKey, point.timestamp, point.value]
+          );
+        }
+      }
+    }
+
+    const releaseCreatedAt = "2026-04-11T06:00:00.000Z";
+    await database.pool.query(
+      `
+        INSERT INTO firmware_releases (
+          release_id,
           profile_key,
-          display_name,
-          running_status,
+          version,
+          artifact_url,
+          checksum,
+          notes,
+          channel,
+          mandatory,
           status,
-          firmware_version,
-          ota_channel,
-          updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
       `,
       [
-        device.deviceId,
-        device.siteId,
-        device.profileKey,
-        device.displayName,
-        device.runningStatus,
-        device.status,
-        "0.1.0-dev",
+        "rel-esp32-ota-001",
+        "deye_hybrid_1p_lv",
+        "0.2.0",
+        "https://downloads.example.com/firmware/deye-edge-agent-0.2.0.bin",
+        "sha256-demo-build-001",
+        "Adds local management UI, Wi-Fi onboarding, RS485 debug, and OTA plumbing.",
         "stable",
-        device.updatedAt
+        false,
+        "active",
+        releaseCreatedAt
       ]
     );
 
-    for (const metric of device.metrics) {
-      const serialized = serializeValue(metric.value);
-
-      await database.pool.query(
-        `
-          INSERT INTO device_metrics (
-            device_id,
-            metric_key,
-            label,
-            unit,
-            kind,
-            value_num,
-            value_bool,
-            value_text,
-            quality,
-            updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        `,
-        [
-          device.deviceId,
-          metric.key,
-          metric.label,
-          metric.unit,
-          metric.kind,
-          serialized.valueNum,
-          serialized.valueBool,
-          serialized.valueText,
-          metric.quality,
-          metric.updatedAt
-        ]
-      );
-    }
-
-    for (const control of device.controls) {
-      const serialized = serializeValue(control.currentValue);
-
-      await database.pool.query(
-        `
-          INSERT INTO device_controls (
-            device_id,
-            control_key,
-            label,
-            description,
-            input_kind,
-            current_value_type,
-            current_value_num,
-            current_value_bool,
-            current_value_text,
-            options_json
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        `,
-        [
-          device.deviceId,
-          control.key,
-          control.label,
-          control.description,
-          control.input,
-          serialized.valueType,
-          serialized.valueNum,
-          serialized.valueBool,
-          serialized.valueText,
-          control.options ? JSON.stringify(control.options) : null
-        ]
-      );
-    }
-
-    for (const series of device.baseSeries) {
-      await database.pool.query(
-        `
-          INSERT INTO metric_series (device_id, metric_key, label, category, unit)
-          VALUES ($1, $2, $3, $4, $5)
-          ON CONFLICT (device_id, metric_key) DO NOTHING
-        `,
-        [device.deviceId, series.metricKey, series.label, series.category, series.unit]
-      );
-
-      for (const point of series.points) {
-        await database.pool.query(
-          `
-            INSERT INTO metric_recent_points (device_id, metric_key, point_time, value)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (device_id, metric_key, point_time) DO NOTHING
-          `,
-          [device.deviceId, series.metricKey, point.timestamp, point.value]
-        );
-      }
-    }
+    await database.pool.query(
+      `
+        INSERT INTO ota_deployments (
+          deployment_id,
+          device_id,
+          release_id,
+          status,
+          requested_at,
+          started_at,
+          completed_at,
+          last_error
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `,
+      ["dep-ota-001", seed.devices[0].deviceId, "rel-esp32-ota-001", "queued", releaseCreatedAt, null, null, null]
+    );
   }
 
-  const releaseCreatedAt = "2026-04-11T06:00:00.000Z";
-  await database.pool.query(
+  const demoTenant = await fetchTenant(seed.tenantId, database);
+  if (!demoTenant) {
+    return;
+  }
+
+  const demoUserResult = await database.pool.query<{ user_id: string }>(
     `
-      INSERT INTO firmware_releases (
-        release_id,
-        profile_key,
-        version,
-        artifact_url,
-        checksum,
-        notes,
-        channel,
-        mandatory,
-        status,
-        created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      SELECT user_id
+      FROM users
+      WHERE email = $1
+      LIMIT 1
     `,
-    [
-      "rel-esp32-ota-001",
-      "deye_hybrid_1p_lv",
-      "0.2.0",
-      "https://downloads.example.com/firmware/deye-edge-agent-0.2.0.bin",
-      "sha256-demo-build-001",
-      "Adds local management UI, Wi-Fi onboarding, RS485 debug, and OTA plumbing.",
-      "stable",
-      false,
-      "active",
-      releaseCreatedAt
-    ]
+    [DEMO_ADMIN_EMAIL]
   );
 
-  await database.pool.query(
-    `
-      INSERT INTO ota_deployments (
-        deployment_id,
-        device_id,
-        release_id,
-        status,
-        requested_at,
-        started_at,
-        completed_at,
-        last_error
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-    `,
-    ["dep-ota-001", seed.devices[0].deviceId, "rel-esp32-ota-001", "queued", releaseCreatedAt, null, null, null]
-  );
+  const demoUserId = demoUserResult.rows[0]?.user_id ?? createId("usr");
+
+  if (!demoUserResult.rows[0]) {
+    const createdAt = new Date().toISOString();
+
+    await database.pool.query(
+      `
+        INSERT INTO users (user_id, email, display_name, created_at)
+        VALUES ($1, $2, $3, $4)
+      `,
+      [demoUserId, DEMO_ADMIN_EMAIL, DEMO_ADMIN_NAME, createdAt]
+    );
+
+    await database.pool.query(
+      `
+        INSERT INTO auth_accounts (account_id, user_id, provider, provider_subject, password_hash, created_at)
+        VALUES ($1, $2, 'email', $3, $4, $5)
+      `,
+      [createId("acct"), demoUserId, DEMO_ADMIN_EMAIL, hashPassword(DEMO_ADMIN_PASSWORD), createdAt]
+    );
+  }
+
+  await attachUserToTenant(demoUserId, demoTenant.tenant_id, "owner", database);
 }
 
 async function fetchSite(siteId: string, database: Database) {
   const result = await database.pool.query<SiteRow>(
-    "SELECT site_id, tenant_id, name, timezone FROM sites WHERE site_id = $1",
+    "SELECT site_id, tenant_id, name, timezone, created_at FROM sites WHERE site_id = $1",
     [siteId]
   );
 
   return result.rows[0] ?? null;
+}
+
+async function fetchTenant(tenantId: string, database: Database) {
+  const result = await database.pool.query<TenantRow>(
+    `
+      SELECT tenant_id, name, created_at
+      FROM tenants
+      WHERE tenant_id = $1
+    `,
+    [tenantId]
+  );
+
+  return result.rows[0] ?? null;
+}
+
+async function fetchSessionBundle(userId: string, database: Database): Promise<AuthSession | null> {
+  const userResult = await database.pool.query<UserRow>(
+    `
+      SELECT
+        users.user_id,
+        users.email,
+        users.display_name,
+        accounts.provider,
+        users.created_at
+      FROM users
+      LEFT JOIN auth_accounts AS accounts
+        ON accounts.user_id = users.user_id
+      WHERE users.user_id = $1
+      ORDER BY accounts.created_at ASC
+      LIMIT 1
+    `,
+    [userId]
+  );
+
+  const user = userResult.rows[0];
+  if (!user) {
+    return null;
+  }
+
+  const membershipResult = await database.pool.query<MembershipRow>(
+    `
+      SELECT tenant_id, role
+      FROM user_memberships
+      WHERE user_id = $1
+      ORDER BY tenant_id ASC
+    `,
+    [userId]
+  );
+
+  const siteResult = await database.pool.query<SiteRow>(
+    `
+      SELECT sites.site_id, sites.tenant_id, sites.name, sites.timezone, sites.created_at
+      FROM sites
+      INNER JOIN user_memberships AS memberships
+        ON memberships.tenant_id = sites.tenant_id
+      WHERE memberships.user_id = $1
+      ORDER BY sites.created_at ASC, sites.name ASC
+    `,
+    [userId]
+  );
+
+  const tenantResult = await database.pool.query<TenantRow>(
+    `
+      SELECT tenants.tenant_id, tenants.name, tenants.created_at
+      FROM tenants
+      INNER JOIN user_memberships AS memberships
+        ON memberships.tenant_id = tenants.tenant_id
+      WHERE memberships.user_id = $1
+      ORDER BY tenants.created_at ASC, tenants.name ASC
+    `,
+    [userId]
+  );
+
+  return {
+    user: toAuthUser(user),
+    memberships: membershipResult.rows.map(toMembership),
+    tenants: tenantResult.rows.map(toTenant),
+    sites: siteResult.rows.map(toAdminSite)
+  };
+}
+
+async function attachUserToTenant(userId: string, tenantId: string, role: Membership["role"], database: Database) {
+  await database.pool.query(
+    `
+      INSERT INTO user_memberships (user_id, tenant_id, role)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (user_id, tenant_id)
+      DO UPDATE SET role = EXCLUDED.role
+    `,
+    [userId, tenantId, role]
+  );
 }
 
 async function fetchDevicesForSite(siteId: string, database: Database) {
@@ -1151,6 +1376,245 @@ export async function createAppStore(options: DatabaseOptions = {}) {
       await database.close();
     },
 
+    async registerWithEmail(input: EmailRegisterInput): Promise<AuthSession> {
+      const existingUserResult = await database.pool.query<UserRow>(
+        `
+          SELECT user_id, email, display_name, 'email' AS provider, created_at
+          FROM users
+          WHERE email = $1
+        `,
+        [input.email.toLowerCase()]
+      );
+
+      if (existingUserResult.rows[0]) {
+        throw new Error("An account with this email already exists");
+      }
+
+      const userId = createId("usr");
+      const accountId = createId("acct");
+      const createdAt = new Date().toISOString();
+
+      await database.pool.query(
+        `
+          INSERT INTO users (user_id, email, display_name, created_at)
+          VALUES ($1, $2, $3, $4)
+        `,
+        [userId, input.email.toLowerCase(), input.displayName, createdAt]
+      );
+
+      await database.pool.query(
+        `
+          INSERT INTO auth_accounts (account_id, user_id, provider, provider_subject, password_hash, created_at)
+          VALUES ($1, $2, 'email', $3, $4, $5)
+        `,
+        [accountId, userId, input.email.toLowerCase(), hashPassword(input.password), createdAt]
+      );
+
+      const membershipCount = await database.pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM user_memberships"
+      );
+
+      if (Number(membershipCount.rows[0]?.count ?? "0") === 0) {
+        const demoTenant = await fetchTenant("tenant-solar-ops", database);
+        if (demoTenant) {
+          await attachUserToTenant(userId, demoTenant.tenant_id, "owner", database);
+        }
+      }
+
+      const session = await fetchSessionBundle(userId, database);
+      if (!session) {
+        throw new Error("Failed to build session");
+      }
+
+      return session;
+    },
+
+    async loginWithEmail(input: EmailLoginInput): Promise<AuthSession> {
+      const result = await database.pool.query<
+        UserRow & {
+          password_hash: string | null;
+        }
+      >(
+        `
+          SELECT
+            users.user_id,
+            users.email,
+            users.display_name,
+            'email' AS provider,
+            users.created_at,
+            accounts.password_hash
+          FROM users
+          INNER JOIN auth_accounts AS accounts
+            ON accounts.user_id = users.user_id
+          WHERE users.email = $1
+            AND accounts.provider = 'email'
+          LIMIT 1
+        `,
+        [input.email.toLowerCase()]
+      );
+
+      const row = result.rows[0];
+      if (!row?.password_hash || !verifyPassword(input.password, row.password_hash)) {
+        throw new Error("Invalid email or password");
+      }
+
+      const session = await fetchSessionBundle(row.user_id, database);
+      if (!session) {
+        throw new Error("Failed to build session");
+      }
+
+      return session;
+    },
+
+    async loginWithGoogleProfile(profile: { email: string; displayName: string; subject: string }): Promise<AuthSession> {
+      const existingAccountResult = await database.pool.query<{ user_id: string }>(
+        `
+          SELECT user_id
+          FROM auth_accounts
+          WHERE provider = 'google' AND provider_subject = $1
+          LIMIT 1
+        `,
+        [profile.subject]
+      );
+
+      let userId = existingAccountResult.rows[0]?.user_id;
+
+      if (!userId) {
+        const existingUserResult = await database.pool.query<{ user_id: string }>(
+          `
+            SELECT user_id
+            FROM users
+            WHERE email = $1
+            LIMIT 1
+          `,
+          [profile.email.toLowerCase()]
+        );
+
+        userId = existingUserResult.rows[0]?.user_id ?? createId("usr");
+
+        if (!existingUserResult.rows[0]) {
+          await database.pool.query(
+            `
+              INSERT INTO users (user_id, email, display_name, created_at)
+              VALUES ($1, $2, $3, $4)
+            `,
+            [userId, profile.email.toLowerCase(), profile.displayName, new Date().toISOString()]
+          );
+        } else {
+          await database.pool.query(
+            `
+              UPDATE users
+              SET display_name = $2
+              WHERE user_id = $1
+            `,
+            [userId, profile.displayName]
+          );
+        }
+
+        await database.pool.query(
+          `
+            INSERT INTO auth_accounts (account_id, user_id, provider, provider_subject, password_hash, created_at)
+            VALUES ($1, $2, 'google', $3, NULL, $4)
+            ON CONFLICT (provider, provider_subject) DO NOTHING
+          `,
+          [createId("acct"), userId, profile.subject, new Date().toISOString()]
+        );
+      }
+
+      const session = await fetchSessionBundle(userId, database);
+      if (!session) {
+        throw new Error("Failed to build session");
+      }
+
+      return session;
+    },
+
+    async createSession(userId: string) {
+      const sessionId = randomBytes(24).toString("hex");
+      const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24 * 7).toISOString();
+
+      await database.pool.query(
+        `
+          INSERT INTO auth_sessions (session_id, user_id, expires_at)
+          VALUES ($1, $2, $3)
+        `,
+        [sessionId, userId, expiresAt]
+      );
+
+      return { sessionId, expiresAt };
+    },
+
+    async getSession(sessionId: string): Promise<AuthSession | null> {
+      const result = await database.pool.query<{ user_id: string }>(
+        `
+          SELECT user_id
+          FROM auth_sessions
+          WHERE session_id = $1 AND expires_at > now()
+          LIMIT 1
+        `,
+        [sessionId]
+      );
+
+      const userId = result.rows[0]?.user_id;
+      if (!userId) {
+        return null;
+      }
+
+      return fetchSessionBundle(userId, database);
+    },
+
+    async deleteSession(sessionId: string) {
+      await database.pool.query("DELETE FROM auth_sessions WHERE session_id = $1", [sessionId]);
+    },
+
+    async createTenant(userId: string, input: CreateTenantInput) {
+      const tenantId = `tenant-${input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "solar"}-${randomBytes(2).toString("hex")}`;
+      const createdAt = new Date().toISOString();
+
+      await database.pool.query(
+        `
+          INSERT INTO tenants (tenant_id, name, created_at)
+          VALUES ($1, $2, $3)
+        `,
+        [tenantId, input.name, createdAt]
+      );
+
+      await attachUserToTenant(userId, tenantId, "owner", database);
+      const tenant = await fetchTenant(tenantId, database);
+      return tenant ? toTenant(tenant) : null;
+    },
+
+    async createSite(userId: string, input: CreateSiteInput) {
+      const membershipResult = await database.pool.query<MembershipRow>(
+        `
+          SELECT tenant_id, role
+          FROM user_memberships
+          WHERE user_id = $1 AND tenant_id = $2
+          LIMIT 1
+        `,
+        [userId, input.tenantId]
+      );
+
+      const membership = membershipResult.rows[0];
+      if (!membership || (membership.role !== "owner" && membership.role !== "admin")) {
+        throw new Error("You do not have permission to create sites in this tenant");
+      }
+
+      const siteId = `site-${input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "solar"}-${randomBytes(2).toString("hex")}`;
+      const createdAt = new Date().toISOString();
+
+      await database.pool.query(
+        `
+          INSERT INTO sites (site_id, tenant_id, name, timezone, created_at)
+          VALUES ($1, $2, $3, $4, $5)
+        `,
+        [siteId, input.tenantId, input.name, input.timezone, createdAt]
+      );
+
+      const site = await fetchSite(siteId, database);
+      return site ? toAdminSite(site) : null;
+    },
+
     async listSiteDashboard(siteId: string): Promise<Dashboard | null> {
       const site = await fetchSite(siteId, database);
 
@@ -1183,7 +1647,7 @@ export async function createAppStore(options: DatabaseOptions = {}) {
       const totalLoad = deviceSummaries.reduce((sum, device) => sum + device.loadPowerW, 0);
       const totalGrid = deviceSummaries.reduce((sum, device) => sum + device.gridPowerW, 0);
       const totalBattery = deviceSummaries.reduce((sum, device) => sum + device.batteryPowerW, 0);
-      const batterySoc = deviceSummaries.reduce((sum, device) => sum + device.batterySocPct, 0) / deviceSummaries.length;
+      const batterySoc = deviceSummaries.length > 0 ? deviceSummaries.reduce((sum, device) => sum + device.batterySocPct, 0) / deviceSummaries.length : 0;
       const alertsOpen = deviceSummaries.filter((device) => device.status !== "online").length;
       const charts = deviceSummaries[0] ? await fetchRecentSeries(deviceSummaries[0].deviceId, database) : [];
 

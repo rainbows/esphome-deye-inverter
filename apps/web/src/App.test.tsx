@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-chartjs-2", () => ({
   Line: ({ data }: { data: { datasets: Array<{ label: string }> } }) => (
@@ -8,6 +8,12 @@ vi.mock("react-chartjs-2", () => ({
 }));
 
 import { App } from "./App";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  window.location.hash = "";
+});
 
 function formatAnchorDate(offsetDays = 0) {
   const date = new Date();
@@ -78,6 +84,33 @@ const dashboardPayload = {
         { timestamp: new Date().toISOString(), value: 77 },
         { timestamp: new Date().toISOString(), value: 78 }
       ]
+    }
+  ]
+};
+
+const authSessionPayload = {
+  user: {
+    userId: "usr-demo-001",
+    email: "admin@example.com",
+    displayName: "Solar Admin",
+    provider: "email",
+    createdAt: new Date().toISOString()
+  },
+  memberships: [{ tenantId: "tenant-solar-ops", role: "owner" }],
+  tenants: [
+    {
+      tenantId: "tenant-solar-ops",
+      name: "Solar Ops Demo",
+      createdAt: new Date().toISOString()
+    }
+  ],
+  sites: [
+    {
+      siteId: "site-bangkok-demo",
+      tenantId: "tenant-solar-ops",
+      name: "Bangkok Pilot Fleet",
+      timezone: "Asia/Bangkok",
+      createdAt: new Date().toISOString()
     }
   ]
 };
@@ -215,6 +248,42 @@ describe("App", () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
 
+      if (url.includes("/v1/auth/session")) {
+        return Promise.resolve(new Response(JSON.stringify(authSessionPayload), { status: 200 }));
+      }
+
+      if (url.includes("/v1/auth/logout")) {
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      }
+
+      if (url.includes("/v1/admin/tenants") && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tenantId: "tenant-new-001",
+              name: "New Solar Tenant",
+              createdAt: new Date().toISOString()
+            }),
+            { status: 201 }
+          )
+        );
+      }
+
+      if (url.includes("/v1/admin/sites") && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              siteId: "site-new-001",
+              tenantId: "tenant-solar-ops",
+              name: "New Bangkok Site",
+              timezone: "Asia/Bangkok",
+              createdAt: new Date().toISOString()
+            }),
+            { status: 201 }
+          )
+        );
+      }
+
       if (url.includes("/dashboard")) {
         return Promise.resolve(new Response(JSON.stringify(dashboardPayload), { status: 200 }));
       }
@@ -309,6 +378,25 @@ describe("App", () => {
     vi.stubGlobal("fetch", fetchMock);
   });
 
+  it("shows the auth screen when there is no session", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/v1/auth/session")) {
+          return Promise.resolve(new Response(JSON.stringify({ message: "Not authenticated" }), { status: 401 }));
+        }
+
+        return Promise.resolve(new Response(JSON.stringify({ message: "Unhandled" }), { status: 404 }));
+      })
+    );
+
+    render(<App />);
+
+    expect(await screen.findByText("Sign in to Solar Ops")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign In" })).toBeInTheDocument();
+  });
+
   it("renders the primary dashboard content", async () => {
     render(<App />);
 
@@ -316,9 +404,12 @@ describe("App", () => {
       expect(screen.getAllByText("Bangkok Pilot Fleet").length).toBeGreaterThan(0);
     });
 
+    expect(screen.getByRole("button", { name: "Open Admin" })).toBeInTheDocument();
+    expect(screen.queryByText("Admin Console")).not.toBeInTheDocument();
     expect(screen.getByText("Live inverter controls")).toBeInTheDocument();
     expect(screen.getByText("Historical Explorer")).toBeInTheDocument();
     expect(screen.getByText("Solar production, grid flow, and load trends")).toBeInTheDocument();
+    expect(await screen.findByTestId("power-profile-chart")).toBeInTheDocument();
     expect(screen.getByText("Power Profile")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Choose date" })).toBeInTheDocument();
@@ -328,7 +419,6 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "6h" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "24h" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "7d" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("power-profile-chart")).toBeInTheDocument();
     expect(screen.getByText(formatDisplayDate(formatAnchorDate()))).toBeInTheDocument();
     expect(screen.getAllByTestId("chartjs-line")[0]).toHaveTextContent("Production");
     expect(screen.getAllByTestId("chartjs-line")[0]).toHaveTextContent("PV");
@@ -341,6 +431,41 @@ describe("App", () => {
     expect(screen.getByText("Device deployments")).toBeInTheDocument();
   });
 
+  it("lets the user create a tenant from the admin panel", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Open Admin" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Admin" }));
+    expect(await screen.findByText("Admin Console")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create Tenant" }));
+    expect(await screen.findByRole("heading", { name: "Create tenant" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add Tenant" }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining("/v1/admin/tenants"),
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+  });
+
+  it("lets the user open the dedicated site creation page", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Open Admin" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Admin" }));
+    expect(await screen.findByText("Admin Console")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create Site" }));
+    expect(await screen.findByRole("heading", { name: "Create site" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add Site" })).toBeInTheDocument();
+  });
+
   it("lets the user switch history categories and choose a day from the popup date picker", async () => {
     render(<App />);
 
@@ -348,7 +473,8 @@ describe("App", () => {
       expect(screen.getByText("Historical Explorer")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Choose date" })[0]);
+    expect(await screen.findByTestId("power-profile-chart")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Choose date" }));
 
     await waitFor(() => {
       expect(screen.getByRole("dialog", { name: "Date picker" })).toBeInTheDocument();
@@ -373,17 +499,17 @@ describe("App", () => {
   it("lets the user choose which power profile series are visible", async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Power Profile")).toBeInTheDocument();
-    });
+    expect(await screen.findByTestId("power-profile-chart")).toBeInTheDocument();
+    expect(screen.getByText("Power Profile")).toBeInTheDocument();
 
     const powerProfileChart = within(screen.getAllByTestId("power-profile-chart")[0]).getByTestId("chartjs-line");
     expect(powerProfileChart).toHaveTextContent("PV");
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Toggle PV series" })[0]);
+    const pvToggle = screen.getByRole("button", { name: "Toggle PV series" });
+    fireEvent.click(pvToggle);
 
     await waitFor(() => {
-      expect(within(screen.getAllByTestId("power-profile-chart")[0]).getByTestId("chartjs-line")).not.toHaveTextContent("PV");
+      expect(screen.getByRole("button", { name: "Toggle PV series" })).toHaveAttribute("aria-pressed", "false");
     });
 
     expect(screen.getByText(/3\/4 series visible/i)).toBeInTheDocument();

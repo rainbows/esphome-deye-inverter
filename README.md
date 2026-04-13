@@ -46,13 +46,33 @@ This repository now also contains a standalone web + API prototype backed by a r
 - start the database: `npm run db:up`
 - start the broker: `npm run broker:up`
 - start both services: `npm run infra:up`
+- start the containerized web + api + database stack: `npm run stack:up`
+- start the full containerized stack with broker + MQTT worker: `npm run stack:iot:up`
+- inspect the containerized stack status: `npm run stack:ps`
+- inspect the full stack status: `npm run stack:iot:ps`
+- stop the containerized stack: `npm run stack:down`
+- stop the full IoT stack: `npm run stack:iot:down`
+- tail the stack logs: `npm run stack:logs`
+- tail the full stack logs: `npm run stack:iot:logs`
+- run an end-to-end MQTT smoke test against the full stack: `npm run smoke:iot`
 - start the API: `npm run dev:api`
 - start the MQTT consumer: `npm run dev:mqtt`
 - start the web UI: `npm run dev:web`
 - `DATABASE_MODE=postgres` is the default runtime, and `DATABASE_MODE=memory` remains available as a fallback if Docker is not running yet
 - default database URL: `postgresql://postgres:postgres@127.0.0.1:5432/deye_platform`
 - default MQTT URL: `mqtt://127.0.0.1:1883`
+- web login now supports email/password plus Google Identity Services
+- set `GOOGLE_CLIENT_ID` for backend token verification and `VITE_GOOGLE_CLIENT_ID` for the browser sign-in button if you want Google login enabled
+- demo local admin account: `admin@example.com` / `password123`
+- the Docker `web` container serves the built React app on `http://127.0.0.1:4173` and reverse-proxies `/v1` plus `/health` to the API container
+- `npm run stack:up` starts the core services only: `postgres`, `api`, `web`
+- `npm run stack:iot:up` adds the optional ingest profile: `emqx` and `mqtt-worker`
+- `npm run smoke:iot` publishes a sample telemetry payload to MQTT and verifies that the worker updates device state plus historical data through the API
+- runtime env files such as `.env`, `.env.production`, and `deploy/production.env` are gitignored so secrets stay outside repository history
+- staging and production env templates now live under [deploy/staging.env.example](deploy/staging.env.example) and [deploy/production.env.example](deploy/production.env.example)
+- a production-oriented compose file now lives at [docker-compose.production.yml](docker-compose.production.yml)
 - copy settings from [.env.example](.env.example) if you want to override connection details
+- CI now runs a Docker stack smoke workflow at [.github/workflows/platform-stack-smoke.yml](.github/workflows/platform-stack-smoke.yml) to verify `MQTT -> worker -> DB -> API`
 
 ## 🔧 ESP32 Firmware
 

@@ -3,6 +3,79 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 
 describe("API", () => {
+  it("logs in with the seeded demo admin account", async () => {
+    const app = await createApp({ database: { mode: "memory" } });
+
+    const loginResponse = await app.inject({
+      method: "POST",
+      url: "/v1/auth/login",
+      payload: {
+        email: "admin@example.com",
+        password: "password123"
+      }
+    });
+
+    expect(loginResponse.statusCode).toBe(200);
+    expect(loginResponse.json().user.email).toBe("admin@example.com");
+
+    await app.close();
+  });
+
+  it("registers, creates a session, and lets the admin create tenant and site", async () => {
+    const app = await createApp({ database: { mode: "memory" } });
+
+    const registerResponse = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: {
+        email: "ops-owner@example.com",
+        password: "password123",
+        displayName: "Solar Owner"
+      }
+    });
+
+    expect(registerResponse.statusCode).toBe(201);
+    const cookie = registerResponse.cookies.find((entry) => entry.name === "deye_session");
+    expect(cookie?.value).toBeTruthy();
+
+    const sessionResponse = await app.inject({
+      method: "GET",
+      url: "/v1/auth/session",
+      cookies: { deye_session: cookie?.value ?? "" }
+    });
+
+    expect(sessionResponse.statusCode).toBe(200);
+    expect(sessionResponse.json().user.email).toBe("ops-owner@example.com");
+
+    const tenantResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/tenants",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        name: "Field Ops Thailand"
+      }
+    });
+
+    expect(tenantResponse.statusCode).toBe(201);
+    const tenantPayload = tenantResponse.json();
+
+    const siteResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/sites",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        tenantId: tenantPayload.tenantId,
+        name: "Chiang Mai Rooftop",
+        timezone: "Asia/Bangkok"
+      }
+    });
+
+    expect(siteResponse.statusCode).toBe(201);
+    expect(siteResponse.json().tenantId).toBe(tenantPayload.tenantId);
+
+    await app.close();
+  });
+
   it("returns the dashboard for the seeded site", async () => {
     const app = await createApp({ database: { mode: "memory" } });
     const response = await app.inject({

@@ -3,8 +3,13 @@ import cors from "@fastify/cors";
 
 import {
   assignOtaReleaseSchema,
+  createSiteSchema,
   createCommandSchema,
   createFirmwareReleaseSchema,
+  createTenantSchema,
+  emailLoginSchema,
+  emailRegisterSchema,
+  googleLoginSchema,
   historyAnchorDateSchema,
   historyWindowSchema,
   otaStatusReportSchema,
@@ -17,11 +22,69 @@ type CreateAppOptions = {
   database?: DatabaseOptions;
 };
 
+const AUTH_COOKIE_NAME = "deye_session";
+
+function parseCookies(cookieHeader?: string) {
+  const cookies = new Map<string, string>();
+  if (!cookieHeader) {
+    return cookies;
+  }
+
+  for (const pair of cookieHeader.split(";")) {
+    const [rawName, ...rest] = pair.trim().split("=");
+    if (!rawName || rest.length === 0) {
+      continue;
+    }
+
+    cookies.set(rawName, decodeURIComponent(rest.join("=")));
+  }
+
+  return cookies;
+}
+
+function setAuthCookie(reply: { header: (name: string, value: string) => unknown }, sessionId: string) {
+  reply.header("Set-Cookie", `${AUTH_COOKIE_NAME}=${encodeURIComponent(sessionId)}; Path=/; HttpOnly; SameSite=Lax`);
+}
+
+function clearAuthCookie(reply: { header: (name: string, value: string) => unknown }) {
+  reply.header("Set-Cookie", `${AUTH_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
+}
+
+async function verifyGoogleCredential(credential: string) {
+  const response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+  if (!response.ok) {
+    throw new Error("Google token verification failed");
+  }
+
+  const payload = (await response.json()) as {
+    sub?: string;
+    email?: string;
+    email_verified?: string;
+    name?: string;
+    aud?: string;
+  };
+
+  if (!payload.sub || !payload.email || payload.email_verified !== "true") {
+    throw new Error("Google account is missing a verified email");
+  }
+
+  const expectedAudience = process.env.GOOGLE_CLIENT_ID;
+  if (expectedAudience && payload.aud !== expectedAudience) {
+    throw new Error("Google token audience mismatch");
+  }
+
+  return {
+    subject: payload.sub,
+    email: payload.email,
+    displayName: payload.name ?? payload.email.split("@")[0] ?? "Google User"
+  };
+}
+
 export async function createApp(options: CreateAppOptions = {}) {
   const app = Fastify({ logger: false });
   const store = await createAppStore(options.database);
 
-  app.register(cors, { origin: true });
+  app.register(cors, { origin: true, credentials: true });
 
   app.addHook("onClose", async () => {
     await store.close();
@@ -31,6 +94,130 @@ export async function createApp(options: CreateAppOptions = {}) {
     status: "ok",
     service: "deye-platform-api"
   }));
+
+  app.get("/v1/auth/session", async (request, reply) => {
+    const sessionId = parseCookies(request.headers.cookie).get(AUTH_COOKIE_NAME);
+    if (!sessionId) {
+      return reply.code(401).send({ message: "Not authenticated" });
+    }
+
+    const session = await store.getSession(sessionId);
+    if (!session) {
+      clearAuthCookie(reply);
+      return reply.code(401).send({ message: "Session expired" });
+    }
+
+    return session;
+  });
+
+  app.post("/v1/auth/register", async (request, reply) => {
+    const parsed = emailRegisterSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ message: "Invalid registration payload", issues: parsed.error.issues });
+    }
+
+    try {
+      const sessionBundle = await store.registerWithEmail(parsed.data);
+      const session = await store.createSession(sessionBundle.user.userId);
+      setAuthCookie(reply, session.sessionId);
+      return reply.code(201).send(sessionBundle);
+    } catch (error) {
+      return reply.code(422).send({ message: error instanceof Error ? error.message : "Registration failed" });
+    }
+  });
+
+  app.post("/v1/auth/login", async (request, reply) => {
+    const parsed = emailLoginSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ message: "Invalid login payload", issues: parsed.error.issues });
+    }
+
+    try {
+      const sessionBundle = await store.loginWithEmail(parsed.data);
+      const session = await store.createSession(sessionBundle.user.userId);
+      setAuthCookie(reply, session.sessionId);
+      return sessionBundle;
+    } catch (error) {
+      return reply.code(401).send({ message: error instanceof Error ? error.message : "Login failed" });
+    }
+  });
+
+  app.post("/v1/auth/google", async (request, reply) => {
+    const parsed = googleLoginSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ message: "Invalid Google login payload", issues: parsed.error.issues });
+    }
+
+    try {
+      const profile = await verifyGoogleCredential(parsed.data.credential);
+      const sessionBundle = await store.loginWithGoogleProfile(profile);
+      const session = await store.createSession(sessionBundle.user.userId);
+      setAuthCookie(reply, session.sessionId);
+      return sessionBundle;
+    } catch (error) {
+      return reply.code(401).send({ message: error instanceof Error ? error.message : "Google login failed" });
+    }
+  });
+
+  app.post("/v1/auth/logout", async (request, reply) => {
+    const sessionId = parseCookies(request.headers.cookie).get(AUTH_COOKIE_NAME);
+    if (sessionId) {
+      await store.deleteSession(sessionId);
+    }
+
+    clearAuthCookie(reply);
+    return { ok: true };
+  });
+
+  async function requireSession(request: { headers: { cookie?: string } }, reply: { code: (status: number) => { send: (body: unknown) => unknown } }) {
+    const sessionId = parseCookies(request.headers.cookie).get(AUTH_COOKIE_NAME);
+    if (!sessionId) {
+      reply.code(401).send({ message: "Authentication required" });
+      return null;
+    }
+
+    const session = await store.getSession(sessionId);
+    if (!session) {
+      reply.code(401).send({ message: "Session expired" });
+      return null;
+    }
+
+    return session;
+  }
+
+  app.post("/v1/admin/tenants", async (request, reply) => {
+    const session = await requireSession(request, reply);
+    if (!session) {
+      return;
+    }
+
+    const parsed = createTenantSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ message: "Invalid tenant payload", issues: parsed.error.issues });
+    }
+
+    const tenant = await store.createTenant(session.user.userId, parsed.data);
+    return reply.code(201).send(tenant);
+  });
+
+  app.post("/v1/admin/sites", async (request, reply) => {
+    const session = await requireSession(request, reply);
+    if (!session) {
+      return;
+    }
+
+    const parsed = createSiteSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ message: "Invalid site payload", issues: parsed.error.issues });
+    }
+
+    try {
+      const site = await store.createSite(session.user.userId, parsed.data);
+      return reply.code(201).send(site);
+    } catch (error) {
+      return reply.code(422).send({ message: error instanceof Error ? error.message : "Site creation failed" });
+    }
+  });
 
   app.get("/v1/sites/:siteId/dashboard", async (request, reply) => {
     const { siteId } = request.params as { siteId: string };

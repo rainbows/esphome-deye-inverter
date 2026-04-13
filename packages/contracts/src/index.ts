@@ -3,6 +3,12 @@ import { z } from "zod";
 export const deviceStatusSchema = z.enum(["online", "offline", "degraded"]);
 export type DeviceStatus = z.infer<typeof deviceStatusSchema>;
 
+export const userRoleSchema = z.enum(["owner", "admin", "viewer"]);
+export type UserRole = z.infer<typeof userRoleSchema>;
+
+export const authProviderSchema = z.enum(["email", "google"]);
+export type AuthProvider = z.infer<typeof authProviderSchema>;
+
 export const commandStatusSchema = z.enum([
   "pending",
   "acked",
@@ -28,6 +34,75 @@ export const siteSummarySchema = z.object({
   alertsOpen: z.number()
 });
 export type SiteSummary = z.infer<typeof siteSummarySchema>;
+
+export const tenantSchema = z.object({
+  tenantId: z.string(),
+  name: z.string(),
+  createdAt: z.string()
+});
+export type Tenant = z.infer<typeof tenantSchema>;
+
+export const adminSiteSchema = z.object({
+  siteId: z.string(),
+  tenantId: z.string(),
+  name: z.string(),
+  timezone: z.string(),
+  createdAt: z.string()
+});
+export type AdminSite = z.infer<typeof adminSiteSchema>;
+
+export const membershipSchema = z.object({
+  tenantId: z.string(),
+  role: userRoleSchema
+});
+export type Membership = z.infer<typeof membershipSchema>;
+
+export const authUserSchema = z.object({
+  userId: z.string(),
+  email: z.string().email(),
+  displayName: z.string(),
+  provider: authProviderSchema,
+  createdAt: z.string()
+});
+export type AuthUser = z.infer<typeof authUserSchema>;
+
+export const authSessionSchema = z.object({
+  user: authUserSchema,
+  memberships: z.array(membershipSchema),
+  tenants: z.array(tenantSchema),
+  sites: z.array(adminSiteSchema)
+});
+export type AuthSession = z.infer<typeof authSessionSchema>;
+
+export const emailRegisterSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(8).max(120),
+  displayName: z.string().min(2).max(120)
+});
+export type EmailRegisterInput = z.infer<typeof emailRegisterSchema>;
+
+export const emailLoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(8).max(120)
+});
+export type EmailLoginInput = z.infer<typeof emailLoginSchema>;
+
+export const googleLoginSchema = z.object({
+  credential: z.string().min(20)
+});
+export type GoogleLoginInput = z.infer<typeof googleLoginSchema>;
+
+export const createTenantSchema = z.object({
+  name: z.string().min(2).max(120)
+});
+export type CreateTenantInput = z.infer<typeof createTenantSchema>;
+
+export const createSiteSchema = z.object({
+  tenantId: z.string(),
+  name: z.string().min(2).max(120),
+  timezone: z.string().min(2).max(80)
+});
+export type CreateSiteInput = z.infer<typeof createSiteSchema>;
 
 export const stateMetricSchema = z.object({
   key: z.string(),

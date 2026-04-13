@@ -191,13 +191,26 @@ The repository now includes a runnable Postgres-backed API prototype for local d
 - `POST /v1/devices/{deviceId}/telemetry` already persists raw telemetry into the local database as the first ingest path for ESP32 firmware
 - `apps/api/src/mqtt-worker.ts` now subscribes to `pv/v1/+/+/+/telemetry/raw` and maps broker messages into the same ingest store path
 - numeric telemetry updates `1m` and `15m` rollup tables so longer history windows can query aggregated data from the production path
+- auth now includes email/password sessions plus Google ID-token login for the web dashboard
+- the web app includes an admin loop for creating tenants and sites from the signed-in operator session
 - API tests still use an isolated in-memory Postgres adapter via `pg-mem`
+- runtime env files such as `.env` and `deploy/production.env` are intentionally gitignored to reduce accidental secret commits
+- `.github/workflows/platform-stack-smoke.yml` runs the same full-stack MQTT smoke path in CI for changes targeting `main`
 
 Useful commands:
 
 - `npm run db:up`
 - `npm run broker:up`
 - `npm run infra:up`
+- `npm run stack:up`
+- `npm run stack:iot:up`
+- `npm run stack:ps`
+- `npm run stack:iot:ps`
+- `npm run stack:down`
+- `npm run stack:iot:down`
+- `npm run stack:logs`
+- `npm run stack:iot:logs`
+- `npm run smoke:iot`
 - `npm run dev:api`
 - `npm run dev:mqtt`
 - `npm run dev:web`

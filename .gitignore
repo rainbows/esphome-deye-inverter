@@ -10,6 +10,12 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+.env
+.env.local
+.env.production
+.env.staging
+deploy/*.env
+deploy/*.env.local
 apps/firmware/esp32/build/
 apps/firmware/esp32/sdkconfig
 .vscode/

@@ -77,17 +77,17 @@ This document defines the external and internal service responsibilities for the
 
 ### Auth
 
+- `GET /v1/auth/session`
+- `POST /v1/auth/register`
 - `POST /v1/auth/login`
-- `POST /v1/auth/refresh`
+- `POST /v1/auth/google`
 - `POST /v1/auth/logout`
 
 ### Tenants and Sites
 
-- `GET /v1/tenants`
-- `GET /v1/tenants/{tenantId}`
-- `GET /v1/tenants/{tenantId}/sites`
-- `POST /v1/tenants/{tenantId}/sites`
-- `PATCH /v1/sites/{siteId}`
+- `POST /v1/admin/tenants`
+- `POST /v1/admin/sites`
+- authenticated sessions return tenant and site memberships via `GET /v1/auth/session`
 
 ### Devices
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   CategoryScale,
   Chart as ChartJS,
@@ -12,6 +12,7 @@ import {
 import { Line } from "react-chartjs-2";
 
 import type {
+  AuthSession,
   AssignOtaReleaseInput,
   Command,
   CreateFirmwareReleaseInput,
@@ -27,20 +28,27 @@ import type {
 } from "../../../packages/contracts/src/index";
 import {
   assignDeviceOtaRelease,
+  createSite,
+  createTenant,
   createDeviceCommand,
   createFirmwareRelease,
+  getAuthSession,
   getDashboard,
   getDeviceCommands,
   getDeviceOtaSummary,
   getDeviceState,
-  getHistoricalSeries
+  getHistoricalSeries,
+  loginWithEmail,
+  loginWithGoogle,
+  logout,
+  registerWithEmail
 } from "./api";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler);
 
-const SITE_ID = "site-bangkok-demo";
-const PRIMARY_DEVICE_ID = "deye-gateway-01";
 const DEFAULT_HISTORY_WINDOW: HistoryWindow = "24h";
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID ?? "";
+type AppView = "dashboard" | "admin" | "admin-create-tenant" | "admin-create-site";
 const HISTORY_KEYS: Record<MetricSeries["category"], string[]> = {
   flow: [
     "production.power_w",
@@ -56,6 +64,41 @@ const HISTORY_KEYS: Record<MetricSeries["category"], string[]> = {
   thermal: ["inverter.ac_temperature_c", "inverter.dc_temperature_c"],
   pv: ["pv.1.voltage_v", "pv.2.voltage_v"]
 };
+
+function appViewFromHash(hash: string): AppView {
+  if (hash === "#admin/create-tenant") {
+    return "admin-create-tenant";
+  }
+
+  if (hash === "#admin/create-site") {
+    return "admin-create-site";
+  }
+
+  if (hash === "#admin") {
+    return "admin";
+  }
+
+  return "dashboard";
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (options: {
+            client_id: string;
+            callback: (response: { credential?: string }) => void;
+            auto_select?: boolean;
+            cancel_on_tap_outside?: boolean;
+          }) => void;
+          renderButton: (element: HTMLElement, options: Record<string, unknown>) => void;
+          prompt?: () => void;
+        };
+      };
+    };
+  }
+}
 
 function formatNumber(value: number, unit: string) {
   return `${Math.round(value).toLocaleString()} ${unit}`;
@@ -177,6 +220,85 @@ function BrandMark() {
       <span />
       <span />
       <span />
+    </div>
+  );
+}
+
+function GoogleLoginButton({
+  clientId,
+  busy,
+  onCredential
+}: {
+  clientId: string;
+  busy: boolean;
+  onCredential: (credential: string) => Promise<void>;
+}) {
+  const buttonRef = useRef<HTMLDivElement | null>(null);
+  const [scriptLoaded, setScriptLoaded] = useState(Boolean(window.google?.accounts?.id));
+
+  useEffect(() => {
+    if (!clientId || window.google?.accounts?.id) {
+      if (clientId && window.google?.accounts?.id) {
+        setScriptLoaded(true);
+      }
+      return;
+    }
+
+    const existing = document.querySelector<HTMLScriptElement>('script[data-google-identity="true"]');
+    if (existing) {
+      const handleLoad = () => setScriptLoaded(true);
+      existing.addEventListener("load", handleLoad);
+      return () => existing.removeEventListener("load", handleLoad);
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.dataset.googleIdentity = "true";
+    script.addEventListener("load", () => setScriptLoaded(true));
+    document.head.appendChild(script);
+  }, [clientId]);
+
+  useEffect(() => {
+    if (!clientId || !scriptLoaded || !buttonRef.current || !window.google?.accounts?.id) {
+      return;
+    }
+
+    const container = buttonRef.current;
+    container.innerHTML = "";
+
+    window.google.accounts.id.initialize({
+      client_id: clientId,
+      callback: ({ credential }) => {
+        if (credential) {
+          void onCredential(credential);
+        }
+      },
+      cancel_on_tap_outside: true
+    });
+
+    window.google.accounts.id.renderButton(container, {
+      theme: "outline",
+      size: "large",
+      text: "continue_with",
+      shape: "pill",
+      width: 320
+    });
+  }, [clientId, onCredential, scriptLoaded]);
+
+  if (!clientId) {
+    return (
+      <button type="button" className="chip auth-google-button" disabled>
+        Google Login Needs VITE_GOOGLE_CLIENT_ID
+      </button>
+    );
+  }
+
+  return (
+    <div className={`auth-google-wrapper${busy ? " auth-google-wrapper-busy" : ""}`}>
+      <div ref={buttonRef} aria-label="Google sign-in button" />
+      {!scriptLoaded ? <span className="auth-google-hint">Loading Google sign-in…</span> : null}
     </div>
   );
 }
@@ -1317,7 +1439,377 @@ function OtaManagerPanel({
   );
 }
 
+function AuthScreen({
+  busy,
+  error,
+  googleReady,
+  onLogin,
+  onRegister,
+  onGoogleLogin
+}: {
+  busy: boolean;
+  error: string | null;
+  googleReady: boolean;
+  onLogin: (input: { email: string; password: string }) => Promise<void>;
+  onRegister: (input: { email: string; password: string; displayName: string }) => Promise<void>;
+  onGoogleLogin: (credential: string) => Promise<void>;
+}) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [displayName, setDisplayName] = useState("Solar Admin");
+  const [email, setEmail] = useState("admin@example.com");
+  const [password, setPassword] = useState("password123");
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (mode === "login") {
+      await onLogin({ email, password });
+      return;
+    }
+
+    await onRegister({ email, password, displayName });
+  }
+
+  return (
+    <main className="shell auth-shell">
+      <div className="ambient-orb ambient-orb-a" aria-hidden="true" />
+      <div className="ambient-orb ambient-orb-b" aria-hidden="true" />
+      <section className="auth-card panel">
+        <p className="eyebrow shell-eyebrow">Standalone Service Dashboard</p>
+        <h1>{mode === "login" ? "Sign in to Solar Ops" : "Create your operator account"}</h1>
+        <p className="auth-copy">Use email/password today, or connect with Google when a client ID is configured.</p>
+
+        <div className="history-tabs auth-tabs">
+          <button type="button" className={mode === "login" ? "history-tab history-tab-active" : "history-tab"} onClick={() => setMode("login")}>
+            Email Login
+          </button>
+          <button type="button" className={mode === "register" ? "history-tab history-tab-active" : "history-tab"} onClick={() => setMode("register")}>
+            Register
+          </button>
+        </div>
+
+        <form className="auth-form" onSubmit={handleSubmit}>
+          {mode === "register" ? (
+            <label className="reason-field">
+              <span>Display name</span>
+              <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+            </label>
+          ) : null}
+          <label className="reason-field">
+            <span>Email</span>
+            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+          </label>
+          <label className="reason-field">
+            <span>Password</span>
+            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          </label>
+
+          <button type="submit" className="chip chip-active auth-submit" disabled={busy}>
+            {busy ? "Working..." : mode === "login" ? "Sign In" : "Create Account"}
+          </button>
+        </form>
+
+        <div className="auth-divider"><span>or</span></div>
+
+        {googleReady ? <GoogleLoginButton clientId={GOOGLE_CLIENT_ID} busy={busy} onCredential={onGoogleLogin} /> : <GoogleLoginButton clientId="" busy={busy} onCredential={onGoogleLogin} />}
+
+        {error ? <p className="auth-error">Authentication failed: {error}</p> : null}
+      </section>
+    </main>
+  );
+}
+
+function DashboardOpsBar({
+  session,
+  selectedSiteId,
+  onSelectSite,
+  onNavigate,
+  onLogout
+}: {
+  session: AuthSession;
+  selectedSiteId: string | null;
+  onSelectSite: (siteId: string) => void;
+  onNavigate: (view: AppView) => void;
+  onLogout: () => Promise<void>;
+}) {
+  return (
+    <section className="panel admin-panel dashboard-ops-panel">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">Operations</p>
+          <h2>{session.user.displayName}</h2>
+        </div>
+        <div className="dashboard-ops-actions">
+          <button type="button" className="chip" onClick={() => onNavigate("admin")}>
+            Open Admin
+          </button>
+          <button type="button" className="ghost-link-button" onClick={onLogout}>
+            Sign out
+          </button>
+        </div>
+      </div>
+
+      <div className="admin-grid">
+        <article className="admin-card">
+          <h3>Site Switcher</h3>
+          <select value={selectedSiteId ?? ""} onChange={(event) => onSelectSite(event.target.value)}>
+            {session.sites.map((site) => (
+              <option key={site.siteId} value={site.siteId}>
+                {site.name} · {site.timezone}
+              </option>
+            ))}
+          </select>
+          <p className="chart-description">Accessible sites: {session.sites.length}. Current provider: {session.user.provider}.</p>
+        </article>
+
+        <article className="admin-card">
+          <h3>Workspace Access</h3>
+          <p className="chart-description">Admin features such as tenant onboarding and site creation now live on a dedicated page.</p>
+          <div className="admin-badges">
+            {session.memberships.map((membership) => (
+              <span key={membership.tenantId} className="status-badge status-online">
+                {membership.role} · {membership.tenantId}
+              </span>
+            ))}
+          </div>
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function AdminConsoleBar({
+  session,
+  selectedSiteId,
+  onSelectSite,
+  currentView,
+  onNavigate,
+  onLogout
+}: {
+  session: AuthSession;
+  selectedSiteId: string | null;
+  onSelectSite: (siteId: string) => void;
+  currentView: AppView;
+  onNavigate: (view: AppView) => void;
+  onLogout: () => Promise<void>;
+}) {
+  return (
+    <section className="panel admin-panel">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">Admin Console</p>
+          <h2>{session.user.displayName}</h2>
+        </div>
+        <button type="button" className="ghost-link-button" onClick={onLogout}>
+          Sign out
+        </button>
+      </div>
+
+      <div className="admin-grid">
+        <article className="admin-card">
+          <h3>Site Switcher</h3>
+          <select value={selectedSiteId ?? ""} onChange={(event) => onSelectSite(event.target.value)}>
+            {session.sites.map((site) => (
+              <option key={site.siteId} value={site.siteId}>
+                {site.name} · {site.timezone}
+              </option>
+            ))}
+          </select>
+          <p className="chart-description">Accessible sites: {session.sites.length}. Current provider: {session.user.provider}.</p>
+        </article>
+
+        <article className="admin-card">
+          <h3>Workspace</h3>
+          <div className="admin-nav">
+            <button type="button" className={currentView === "dashboard" ? "chip chip-active" : "chip"} onClick={() => onNavigate("dashboard")}>
+              Dashboard
+            </button>
+            <button type="button" className={currentView === "admin" ? "chip chip-active" : "chip"} onClick={() => onNavigate("admin")}>
+              Admin Home
+            </button>
+            <button type="button" className={currentView === "admin-create-tenant" ? "chip chip-active" : "chip"} onClick={() => onNavigate("admin-create-tenant")}>
+              Create Tenant
+            </button>
+            <button type="button" className={currentView === "admin-create-site" ? "chip chip-active" : "chip"} onClick={() => onNavigate("admin-create-site")}>
+              Create Site
+            </button>
+          </div>
+          <p className="chart-description">Use dedicated setup pages for tenant onboarding and site creation.</p>
+        </article>
+
+        <article className="admin-card">
+          <h3>Membership Snapshot</h3>
+          <p className="chart-description">Tenants: {session.tenants.length}. Sites: {session.sites.length}. Signed in as {session.user.email}.</p>
+          <div className="admin-badges">
+            {session.memberships.map((membership) => (
+              <span key={membership.tenantId} className="status-badge status-online">
+                {membership.role} · {membership.tenantId}
+              </span>
+            ))}
+          </div>
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function TenantCreatePage({
+  session,
+  onCreateTenant,
+  onNavigate
+}: {
+  session: AuthSession;
+  onCreateTenant: (input: { name: string }) => Promise<void>;
+  onNavigate: (view: AppView) => void;
+}) {
+  const [tenantName, setTenantName] = useState("New Solar Tenant");
+  const [busy, setBusy] = useState(false);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await onCreateTenant({ name: tenantName });
+      setTenantName("New Solar Tenant");
+      onNavigate("admin-create-site");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel admin-page">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">Tenant Setup</p>
+          <h2>Create tenant</h2>
+        </div>
+        <button type="button" className="ghost-link-button" onClick={() => onNavigate("admin")}>
+          Back to admin
+        </button>
+      </div>
+
+      <div className="admin-page-grid">
+        <form className="auth-form admin-page-form" onSubmit={handleSubmit}>
+          <label className="reason-field">
+            <span>Tenant name</span>
+            <input value={tenantName} onChange={(event) => setTenantName(event.target.value)} />
+          </label>
+          <button type="submit" className="chip chip-active" disabled={busy}>
+            {busy ? "Creating..." : "Add Tenant"}
+          </button>
+        </form>
+
+        <article className="admin-card admin-page-summary">
+          <h3>Existing tenants</h3>
+          <ul className="history-list">
+            {session.tenants.map((tenant) => (
+              <li key={tenant.tenantId}>
+                <strong>{tenant.name}</strong>
+                <span>{tenant.tenantId}</span>
+                <em>{new Date(tenant.createdAt).toLocaleDateString()}</em>
+              </li>
+            ))}
+          </ul>
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function SiteCreatePage({
+  session,
+  onCreateSite,
+  onNavigate
+}: {
+  session: AuthSession;
+  onCreateSite: (input: { tenantId: string; name: string; timezone: string }) => Promise<void>;
+  onNavigate: (view: AppView) => void;
+}) {
+  const [siteName, setSiteName] = useState("New Bangkok Site");
+  const [tenantId, setTenantId] = useState(session.tenants[0]?.tenantId ?? "");
+  const [timezone, setTimezone] = useState("Asia/Bangkok");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!session.tenants.some((tenant) => tenant.tenantId === tenantId)) {
+      setTenantId(session.tenants[0]?.tenantId ?? "");
+    }
+  }, [session.tenants, tenantId]);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!tenantId) {
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await onCreateSite({ tenantId, name: siteName, timezone });
+      setSiteName("New Bangkok Site");
+      onNavigate("dashboard");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel admin-page">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">Site Setup</p>
+          <h2>Create site</h2>
+        </div>
+        <button type="button" className="ghost-link-button" onClick={() => onNavigate("admin")}>
+          Back to admin
+        </button>
+      </div>
+
+      <div className="admin-page-grid">
+        <form className="auth-form admin-page-form" onSubmit={handleSubmit}>
+          <label className="reason-field">
+            <span>Tenant</span>
+            <select value={tenantId} onChange={(event) => setTenantId(event.target.value)}>
+              {session.tenants.map((tenant) => (
+                <option key={tenant.tenantId} value={tenant.tenantId}>
+                  {tenant.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="reason-field">
+            <span>Site name</span>
+            <input value={siteName} onChange={(event) => setSiteName(event.target.value)} />
+          </label>
+          <label className="reason-field">
+            <span>Timezone</span>
+            <input value={timezone} onChange={(event) => setTimezone(event.target.value)} />
+          </label>
+          <button type="submit" className="chip chip-active" disabled={busy || !tenantId}>
+            {busy ? "Creating..." : "Add Site"}
+          </button>
+        </form>
+
+        <article className="admin-card admin-page-summary">
+          <h3>Existing sites</h3>
+          <ul className="history-list">
+            {session.sites.map((site) => (
+              <li key={site.siteId}>
+                <strong>{site.name}</strong>
+                <span>{site.tenantId}</span>
+                <em>{site.timezone}</em>
+              </li>
+            ))}
+          </ul>
+        </article>
+      </div>
+    </section>
+  );
+}
+
 export function App() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [currentView, setCurrentView] = useState<AppView>(() => appViewFromHash(window.location.hash));
+  const [selectedSiteId, setSelectedSiteId] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [deviceState, setDeviceState] = useState<DeviceState | null>(null);
   const [commands, setCommands] = useState<Command[]>([]);
@@ -1327,29 +1819,55 @@ export function App() {
   const [historyCategory, setHistoryCategory] = useState<MetricSeries["category"]>("flow");
   const [historyResolution, setHistoryResolution] = useState<HistoryResolution>("5m");
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const historyWindow = DEFAULT_HISTORY_WINDOW;
 
-  async function reload() {
-    const [nextDashboard, nextDeviceState, nextCommands, nextOtaSummary] = await Promise.all([
-      getDashboard(SITE_ID),
-      getDeviceState(PRIMARY_DEVICE_ID),
-      getDeviceCommands(PRIMARY_DEVICE_ID),
-      getDeviceOtaSummary(PRIMARY_DEVICE_ID)
-    ]);
+  async function reload(siteId = selectedSiteId) {
+    if (!siteId) {
+      setDashboard(null);
+      setDeviceState(null);
+      setCommands([]);
+      setOtaSummary(null);
+      return;
+    }
+
+    const nextDashboard = await getDashboard(siteId);
+    const primaryDeviceId = nextDashboard.devices[0]?.deviceId ?? null;
 
     setDashboard(nextDashboard);
+
+    if (!primaryDeviceId) {
+      setDeviceState(null);
+      setCommands([]);
+      setOtaSummary(null);
+      setHistoryCharts([]);
+      return;
+    }
+
+    const [nextDeviceState, nextCommands, nextOtaSummary] = await Promise.all([
+      getDeviceState(primaryDeviceId),
+      getDeviceCommands(primaryDeviceId),
+      getDeviceOtaSummary(primaryDeviceId)
+    ]);
+
     setDeviceState(nextDeviceState);
     setCommands(nextCommands.commands);
     setOtaSummary(nextOtaSummary);
   }
 
   async function reloadHistory(category: MetricSeries["category"], window: HistoryWindow, anchorDate: HistoryAnchorDate) {
+    const primaryDeviceId = dashboard?.devices[0]?.deviceId ?? null;
+    if (!primaryDeviceId) {
+      setHistoryCharts([]);
+      return;
+    }
+
     setHistoryLoading(true);
 
     try {
-      const payload = await getHistoricalSeries(PRIMARY_DEVICE_ID, HISTORY_KEYS[category], window, anchorDate);
+      const payload = await getHistoricalSeries(primaryDeviceId, HISTORY_KEYS[category], window, anchorDate);
       setHistoryCharts(payload.series);
       setHistoryResolution(payload.resolution);
       setHistoryAnchorDate(payload.anchorDate);
@@ -1359,9 +1877,23 @@ export function App() {
   }
 
   useEffect(() => {
-    reload()
-      .catch((nextError) => {
-        setError(nextError instanceof Error ? nextError.message : "Unknown error");
+    const handleHashChange = () => setCurrentView(appViewFromHash(window.location.hash));
+    window.addEventListener("hashchange", handleHashChange);
+
+    return () => {
+      window.removeEventListener("hashchange", handleHashChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    getAuthSession()
+      .then((nextSession) => {
+        setSession(nextSession);
+        setSelectedSiteId(nextSession.sites[0]?.siteId ?? null);
+      })
+      .catch(() => {
+        setSession(null);
+        setSelectedSiteId(null);
       })
       .finally(() => {
         setLoading(false);
@@ -1369,19 +1901,186 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!session || !selectedSiteId) {
+      setDashboard(null);
+      setDeviceState(null);
+      setCommands([]);
+      setOtaSummary(null);
+      return;
+    }
+
+    reload(selectedSiteId).catch((nextError) => {
+      setError(nextError instanceof Error ? nextError.message : "Unknown error");
+    });
+  }, [selectedSiteId, session]);
+
+  useEffect(() => {
+    if (!dashboard?.devices[0]?.deviceId) {
+      return;
+    }
+
     reloadHistory(historyCategory, historyWindow, historyAnchorDate).catch((nextError) => {
       setError(nextError instanceof Error ? nextError.message : "Unknown error");
     });
-  }, [historyAnchorDate, historyCategory, historyWindow]);
+  }, [dashboard?.devices, historyAnchorDate, historyCategory, historyWindow]);
+
+  async function refreshSession() {
+    const nextSession = await getAuthSession();
+    setSession(nextSession);
+    setSelectedSiteId((current) => (current && nextSession.sites.some((site) => site.siteId === current) ? current : nextSession.sites[0]?.siteId ?? null));
+    return nextSession;
+  }
+
+  function navigateTo(view: AppView) {
+    setCurrentView(view);
+    window.location.hash =
+      view === "dashboard"
+        ? ""
+        : view === "admin"
+          ? "admin"
+          : view === "admin-create-tenant"
+            ? "admin/create-tenant"
+            : "admin/create-site";
+  }
+
+  function renderAdminWorkspace() {
+    return (
+      <>
+        <AdminConsoleBar
+          session={session}
+          selectedSiteId={selectedSiteId}
+          onSelectSite={setSelectedSiteId}
+          currentView={currentView}
+          onNavigate={navigateTo}
+          onLogout={handleLogout}
+        />
+        {currentView === "admin-create-tenant" ? (
+          <TenantCreatePage session={session} onCreateTenant={handleCreateTenant} onNavigate={navigateTo} />
+        ) : currentView === "admin-create-site" ? (
+          <SiteCreatePage session={session} onCreateSite={handleCreateSite} onNavigate={navigateTo} />
+        ) : (
+          <section className="panel admin-page">
+            <div className="panel-header">
+              <div>
+                <p className="eyebrow">Admin Workspace</p>
+                <h2>Tenant and site operations</h2>
+              </div>
+              <button type="button" className="ghost-link-button" onClick={() => navigateTo("dashboard")}>
+                Back to dashboard
+              </button>
+            </div>
+
+            <div className="admin-page-grid">
+              <article className="admin-card admin-page-summary">
+                <h3>Tenant onboarding</h3>
+                <p className="chart-description">Create new customer tenants, then continue into site setup and device commissioning.</p>
+                <button type="button" className="chip chip-active" onClick={() => navigateTo("admin-create-tenant")}>
+                  Go to Create Tenant
+                </button>
+              </article>
+
+              <article className="admin-card admin-page-summary">
+                <h3>Site onboarding</h3>
+                <p className="chart-description">Attach operational sites to a tenant before moving back to the monitoring dashboard.</p>
+                <button type="button" className="chip chip-active" onClick={() => navigateTo("admin-create-site")}>
+                  Go to Create Site
+                </button>
+              </article>
+            </div>
+          </section>
+        )}
+      </>
+    );
+  }
+
+  async function handleEmailLogin(input: { email: string; password: string }) {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      const nextSession = await loginWithEmail(input);
+      setSession(nextSession);
+      setSelectedSiteId(nextSession.sites[0]?.siteId ?? null);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : "Unknown error");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleEmailRegister(input: { email: string; password: string; displayName: string }) {
+    setAuthBusy(true);
+    setError(null);
+    try {
+      const nextSession = await registerWithEmail(input);
+      setSession(nextSession);
+      setSelectedSiteId(nextSession.sites[0]?.siteId ?? null);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : "Unknown error");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleGoogleLogin(credential: string) {
+    if (!credential) {
+      setError("Google sign-in did not return a credential.");
+      return;
+    }
+
+    setAuthBusy(true);
+    setError(null);
+    try {
+      const nextSession = await loginWithGoogle(credential);
+      setSession(nextSession);
+      setSelectedSiteId(nextSession.sites[0]?.siteId ?? null);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : "Unknown error");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    await logout();
+    setSession(null);
+    setSelectedSiteId(null);
+    setDashboard(null);
+    setDeviceState(null);
+    setCommands([]);
+    setOtaSummary(null);
+    setHistoryCharts([]);
+    setError(null);
+  }
+
+  async function handleCreateTenant(input: { name: string }) {
+    await createTenant(input);
+    await refreshSession();
+  }
+
+  async function handleCreateSite(input: { tenantId: string; name: string; timezone: string }) {
+    const site = await createSite(input);
+    const nextSession = await refreshSession();
+    setSelectedSiteId(site.siteId || nextSession.sites[0]?.siteId || null);
+  }
 
   async function handleCreateCommand(input: CreateCommandInput) {
-    await createDeviceCommand(PRIMARY_DEVICE_ID, input);
+    const primaryDeviceId = dashboard?.devices[0]?.deviceId;
+    if (!primaryDeviceId) {
+      return;
+    }
+
+    await createDeviceCommand(primaryDeviceId, input);
     await reload();
     await reloadHistory(historyCategory, historyWindow, historyAnchorDate);
   }
 
   async function handleAssignOtaRelease(input: AssignOtaReleaseInput) {
-    await assignDeviceOtaRelease(PRIMARY_DEVICE_ID, input);
+    const primaryDeviceId = dashboard?.devices[0]?.deviceId;
+    if (!primaryDeviceId) {
+      return;
+    }
+
+    await assignDeviceOtaRelease(primaryDeviceId, input);
     await reload();
   }
 
@@ -1394,8 +2093,79 @@ export function App() {
     return <main className="shell loading">Loading fleet dashboard…</main>;
   }
 
-  if (error || !dashboard || !deviceState || !otaSummary) {
-    return <main className="shell error">Failed to load dashboard: {error ?? "Unknown error"}</main>;
+  if (!session) {
+    return (
+      <AuthScreen
+        busy={authBusy}
+        error={error}
+        googleReady={Boolean(GOOGLE_CLIENT_ID)}
+        onLogin={handleEmailLogin}
+        onRegister={handleEmailRegister}
+        onGoogleLogin={handleGoogleLogin}
+      />
+    );
+  }
+
+  if (!selectedSiteId || !dashboard) {
+    return (
+      <main className="shell shell-dashboard">
+        <section className="dashboard-frame">
+          {currentView === "dashboard" ? (
+            <>
+              <DashboardOpsBar
+                session={session}
+                selectedSiteId={selectedSiteId}
+                onSelectSite={setSelectedSiteId}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              />
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <p className="eyebrow">No Site Selected</p>
+                    <h2>Create your first tenant and site</h2>
+                  </div>
+                </div>
+                <p className="chart-description">Once a site exists, the dashboard will load for the selected tenant.</p>
+              </section>
+            </>
+          ) : (
+            renderAdminWorkspace()
+          )}
+        </section>
+      </main>
+    );
+  }
+
+  if (!deviceState || !otaSummary) {
+    return (
+      <main className="shell shell-dashboard">
+        <section className="dashboard-frame">
+          {currentView === "dashboard" ? (
+            <>
+              <DashboardOpsBar
+                session={session}
+                selectedSiteId={selectedSiteId}
+                onSelectSite={setSelectedSiteId}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              />
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <p className="eyebrow">Site Ready</p>
+                    <h2>{dashboard.site.name}</h2>
+                  </div>
+                </div>
+                <p className="chart-description">This site exists, but there are no devices attached yet. Add a gateway to start telemetry.</p>
+              </section>
+            </>
+          ) : (
+            renderAdminWorkspace()
+          )}
+        </section>
+      </main>
+    );
   }
 
   return (
@@ -1419,85 +2189,98 @@ export function App() {
           </div>
         </header>
 
-        <section className="dashboard-grid dashboard-grid-hero">
-          <SiteSummaryCard dashboard={dashboard} />
-          <MonitoringHeroCard dashboard={dashboard} />
-        </section>
+        {currentView === "dashboard" ? (
+          <>
+            <DashboardOpsBar
+              session={session}
+              selectedSiteId={selectedSiteId}
+              onSelectSite={setSelectedSiteId}
+              onNavigate={navigateTo}
+              onLogout={handleLogout}
+            />
+            <section className="dashboard-grid dashboard-grid-hero">
+              <SiteSummaryCard dashboard={dashboard} />
+              <MonitoringHeroCard dashboard={dashboard} />
+            </section>
 
-        <section className="dashboard-grid dashboard-grid-main">
-          <div className="dashboard-column dashboard-column-left">
-            <section className="panel overview-panel">
-              <div className="panel-header">
-                <div>
-                  <p className="eyebrow summary-eyebrow">Site Power Flow</p>
-                  <h2>Realtime energy posture</h2>
-                </div>
-                <span className={`status-badge status-${dashboard.site.status}`}>{dashboard.site.status}</span>
+            <section className="dashboard-grid dashboard-grid-main">
+              <div className="dashboard-column dashboard-column-left">
+                <section className="panel overview-panel">
+                  <div className="panel-header">
+                    <div>
+                      <p className="eyebrow summary-eyebrow">Site Power Flow</p>
+                      <h2>Realtime energy posture</h2>
+                    </div>
+                    <span className={`status-badge status-${dashboard.site.status}`}>{dashboard.site.status}</span>
+                  </div>
+
+                  <PowerFlow
+                    solarPowerW={dashboard.site.solarPowerW}
+                    loadPowerW={dashboard.site.loadPowerW}
+                    gridPowerW={dashboard.site.gridPowerW}
+                    batteryPowerW={dashboard.site.batteryPowerW}
+                  />
+                </section>
+
+                <LiveBalanceCard dashboard={dashboard} />
+
+                <section className="device-strip">
+                  {dashboard.devices.map((device) => (
+                    <article className="device-card" key={device.deviceId}>
+                      <div className="device-card-header">
+                        <div>
+                          <p>{device.label}</p>
+                          <small>{device.profileKey}</small>
+                        </div>
+                        <span className={`status-dot status-${device.status}`}>{device.status}</span>
+                      </div>
+                      <dl>
+                        <div>
+                          <dt>Battery</dt>
+                          <dd>{device.batterySocPct}%</dd>
+                        </div>
+                        <div>
+                          <dt>PV</dt>
+                          <dd>{formatNumber(device.solarPowerW, "W")}</dd>
+                        </div>
+                        <div>
+                          <dt>Load</dt>
+                          <dd>{formatNumber(device.loadPowerW, "W")}</dd>
+                        </div>
+                      </dl>
+                    </article>
+                  ))}
+                </section>
               </div>
 
-              <PowerFlow
-                solarPowerW={dashboard.site.solarPowerW}
-                loadPowerW={dashboard.site.loadPowerW}
-                gridPowerW={dashboard.site.gridPowerW}
-                batteryPowerW={dashboard.site.batteryPowerW}
-              />
+              <div className="dashboard-column dashboard-column-right">
+                <HistoryExplorer
+                  category={historyCategory}
+                  window={historyWindow}
+                  resolution={historyResolution}
+                  anchorDate={historyAnchorDate}
+                  charts={historyCharts}
+                  loading={historyLoading}
+                  onCategoryChange={setHistoryCategory}
+                  onSelectDate={setHistoryAnchorDate}
+                />
+
+                <section className="dashboard-bottom-grid">
+                  <DeviceOverviewCard state={deviceState} />
+                  <ControlPanel state={deviceState} commands={commands} onCreateCommand={handleCreateCommand} />
+                </section>
+
+                <OtaManagerPanel
+                  summary={otaSummary}
+                  onAssign={handleAssignOtaRelease}
+                  onCreateRelease={handleCreateFirmwareRelease}
+                />
+              </div>
             </section>
-
-            <LiveBalanceCard dashboard={dashboard} />
-
-            <section className="device-strip">
-              {dashboard.devices.map((device) => (
-                <article className="device-card" key={device.deviceId}>
-                  <div className="device-card-header">
-                    <div>
-                      <p>{device.label}</p>
-                      <small>{device.profileKey}</small>
-                    </div>
-                    <span className={`status-dot status-${device.status}`}>{device.status}</span>
-                  </div>
-                  <dl>
-                    <div>
-                      <dt>Battery</dt>
-                      <dd>{device.batterySocPct}%</dd>
-                    </div>
-                    <div>
-                      <dt>PV</dt>
-                      <dd>{formatNumber(device.solarPowerW, "W")}</dd>
-                    </div>
-                    <div>
-                      <dt>Load</dt>
-                      <dd>{formatNumber(device.loadPowerW, "W")}</dd>
-                    </div>
-                  </dl>
-                </article>
-              ))}
-            </section>
-          </div>
-
-          <div className="dashboard-column dashboard-column-right">
-            <HistoryExplorer
-              category={historyCategory}
-              window={historyWindow}
-              resolution={historyResolution}
-              anchorDate={historyAnchorDate}
-              charts={historyCharts}
-              loading={historyLoading}
-              onCategoryChange={setHistoryCategory}
-              onSelectDate={setHistoryAnchorDate}
-            />
-
-            <section className="dashboard-bottom-grid">
-              <DeviceOverviewCard state={deviceState} />
-              <ControlPanel state={deviceState} commands={commands} onCreateCommand={handleCreateCommand} />
-            </section>
-
-            <OtaManagerPanel
-              summary={otaSummary}
-              onAssign={handleAssignOtaRelease}
-              onCreateRelease={handleCreateFirmwareRelease}
-            />
-          </div>
-        </section>
+          </>
+        ) : (
+          renderAdminWorkspace()
+        )}
       </section>
     </main>
   );

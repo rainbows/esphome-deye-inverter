@@ -263,6 +263,76 @@ const MIGRATIONS: Migration[] = [
       ON ota_deployments (device_id, requested_at DESC);
   `
     ]
+  },
+  {
+    version: "005_auth_admin",
+    statements: [
+      `
+    CREATE TABLE IF NOT EXISTS tenants (
+      tenant_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `,
+      `
+    INSERT INTO tenants (tenant_id, name)
+    SELECT DISTINCT tenant_id, tenant_id
+    FROM sites
+    WHERE tenant_id IS NOT NULL
+      AND tenant_id NOT IN (SELECT tenant_id FROM tenants)
+  `,
+      `
+    ALTER TABLE sites
+      ADD CONSTRAINT fk_sites_tenant
+      FOREIGN KEY (tenant_id)
+      REFERENCES tenants(tenant_id)
+      ON DELETE CASCADE;
+  `,
+      `
+    CREATE TABLE IF NOT EXISTS users (
+      user_id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `,
+      `
+    CREATE TABLE IF NOT EXISTS auth_accounts (
+      account_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+      provider TEXT NOT NULL,
+      provider_subject TEXT NOT NULL,
+      password_hash TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (provider, provider_subject)
+    );
+  `,
+      `
+    CREATE TABLE IF NOT EXISTS user_memberships (
+      user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+      tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, tenant_id)
+    );
+  `,
+      `
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      session_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `,
+      `
+    CREATE INDEX IF NOT EXISTS idx_auth_sessions_user
+      ON auth_sessions (user_id, expires_at DESC);
+  `,
+      `
+    CREATE INDEX IF NOT EXISTS idx_sites_tenant
+      ON sites (tenant_id, created_at DESC);
+  `
+    ]
   }
 ];
 
