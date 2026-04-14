@@ -11,6 +11,8 @@
 #define DEYE_OTA_CHANNEL_MAX_LEN 32
 #define DEYE_DEVICE_LABEL_MAX_LEN 48
 #define DEYE_ADMIN_PASSWORD_MAX_LEN 64
+#define DEYE_SCOPE_ID_MAX_LEN 64
+#define DEYE_CLAIM_CODE_MAX_LEN 40
 #define DEYE_DEFAULT_ADMIN_PASSWORD "deye-admin"
 
 typedef struct {
@@ -22,6 +24,9 @@ typedef struct {
   char ota_channel[DEYE_OTA_CHANNEL_MAX_LEN + 1];
   char device_label[DEYE_DEVICE_LABEL_MAX_LEN + 1];
   char admin_password[DEYE_ADMIN_PASSWORD_MAX_LEN + 1];
+  char claim_code[DEYE_CLAIM_CODE_MAX_LEN + 1];
+  char tenant_id[DEYE_SCOPE_ID_MAX_LEN + 1];
+  char site_id[DEYE_SCOPE_ID_MAX_LEN + 1];
 } deye_device_settings_t;
 
 void deye_device_settings_defaults(deye_device_settings_t *settings);

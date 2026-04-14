@@ -26,7 +26,7 @@ void deye_device_settings_defaults(deye_device_settings_t *settings) {
   }
 
   memset(settings, 0, sizeof(*settings));
-  settings->ota_auto_apply = false;
+  settings->ota_auto_apply = true;
   copy_string(settings->ota_channel, sizeof(settings->ota_channel), "stable");
   copy_string(settings->device_label, sizeof(settings->device_label), "Deye Edge Gateway");
   copy_string(settings->admin_password, sizeof(settings->admin_password), DEYE_DEFAULT_ADMIN_PASSWORD);
@@ -92,6 +92,18 @@ esp_err_t deye_device_settings_load(deye_device_settings_t *settings) {
     error = read_string_or_default(handle, "admin_pwd", settings->admin_password, sizeof(settings->admin_password));
   }
 
+  if (error == ESP_OK) {
+    error = read_string_or_default(handle, "claim_code", settings->claim_code, sizeof(settings->claim_code));
+  }
+
+  if (error == ESP_OK) {
+    error = read_string_or_default(handle, "tenant_id", settings->tenant_id, sizeof(settings->tenant_id));
+  }
+
+  if (error == ESP_OK) {
+    error = read_string_or_default(handle, "site_id", settings->site_id, sizeof(settings->site_id));
+  }
+
   nvs_close(handle);
   return error;
 }
@@ -128,6 +140,15 @@ esp_err_t deye_device_settings_save(const deye_device_settings_t *settings) {
   }
   if (error == ESP_OK) {
     error = nvs_set_str(handle, "admin_pwd", settings->admin_password);
+  }
+  if (error == ESP_OK) {
+    error = nvs_set_str(handle, "claim_code", settings->claim_code);
+  }
+  if (error == ESP_OK) {
+    error = nvs_set_str(handle, "tenant_id", settings->tenant_id);
+  }
+  if (error == ESP_OK) {
+    error = nvs_set_str(handle, "site_id", settings->site_id);
   }
   if (error == ESP_OK) {
     error = nvs_commit(handle);

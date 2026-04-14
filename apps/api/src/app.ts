@@ -3,6 +3,7 @@ import cors from "@fastify/cors";
 
 import {
   assignOtaReleaseSchema,
+  createDeviceClaimSchema,
   createSiteSchema,
   createCommandSchema,
   createFirmwareReleaseSchema,
@@ -13,6 +14,7 @@ import {
   historyAnchorDateSchema,
   historyWindowSchema,
   otaStatusReportSchema,
+  provisionClaimSchema,
   telemetryIngestSchema
 } from "../../../packages/contracts/src/index";
 import { type DatabaseOptions } from "./data/database";
@@ -216,6 +218,80 @@ export async function createApp(options: CreateAppOptions = {}) {
       return reply.code(201).send(site);
     } catch (error) {
       return reply.code(422).send({ message: error instanceof Error ? error.message : "Site creation failed" });
+    }
+  });
+
+  app.get("/v1/admin/device-claims", async (request, reply) => {
+    const session = await requireSession(request, reply);
+    if (!session) {
+      return;
+    }
+
+    const { siteId } = request.query as { siteId?: string };
+    if (!siteId) {
+      return reply.code(400).send({ message: "siteId is required" });
+    }
+
+    try {
+      return await store.listDeviceClaims(session.user.userId, siteId);
+    } catch (error) {
+      return reply.code(422).send({ message: error instanceof Error ? error.message : "Unable to list device claims" });
+    }
+  });
+
+  app.post("/v1/admin/device-claims", async (request, reply) => {
+    const session = await requireSession(request, reply);
+    if (!session) {
+      return;
+    }
+
+    const parsed = createDeviceClaimSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ message: "Invalid device claim payload", issues: parsed.error.issues });
+    }
+
+    try {
+      const claim = await store.createDeviceClaim(session.user.userId, parsed.data);
+      return reply.code(201).send(claim);
+    } catch (error) {
+      return reply.code(422).send({ message: error instanceof Error ? error.message : "Unable to create device claim" });
+    }
+  });
+
+  app.post("/v1/admin/device-claims/:claimId/cancel", async (request, reply) => {
+    const session = await requireSession(request, reply);
+    if (!session) {
+      return;
+    }
+
+    const { claimId } = request.params as { claimId: string };
+    if (!claimId) {
+      return reply.code(400).send({ message: "claimId is required" });
+    }
+
+    try {
+      const claim = await store.cancelDeviceClaim(session.user.userId, claimId);
+      return reply.send(claim);
+    } catch (error) {
+      return reply.code(422).send({ message: error instanceof Error ? error.message : "Unable to cancel device claim" });
+    }
+  });
+
+  app.post("/v1/provision/claim", async (request, reply) => {
+    const parsed = provisionClaimSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ message: "Invalid provision claim payload", issues: parsed.error.issues });
+    }
+
+    try {
+      const claim = await store.provisionClaim(parsed.data);
+      if (!claim) {
+        return reply.code(404).send({ message: "Claim code is invalid or already used" });
+      }
+
+      return reply.code(201).send(claim);
+    } catch (error) {
+      return reply.code(422).send({ message: error instanceof Error ? error.message : "Provision claim failed" });
     }
   });
 

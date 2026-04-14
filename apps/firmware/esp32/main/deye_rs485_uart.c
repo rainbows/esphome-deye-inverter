@@ -7,6 +7,8 @@
 
 #include "deye_rs485_uart.h"
 
+#define DEYE_RS485_READ_CHUNK_MS 50
+
 esp_err_t deye_rs485_uart_init(deye_rs485_uart_t *transport, const deye_rs485_config_t *config) {
   ESP_RETURN_ON_FALSE(transport != NULL, ESP_ERR_INVALID_ARG, "deye-rs485", "transport is required");
   ESP_RETURN_ON_FALSE(config != NULL, ESP_ERR_INVALID_ARG, "deye-rs485", "config is required");
@@ -101,11 +103,13 @@ esp_err_t deye_rs485_uart_exchange(
     }
 
     const TickType_t remaining = timeout_ticks - elapsed;
+    const TickType_t chunk_timeout =
+      remaining > pdMS_TO_TICKS(DEYE_RS485_READ_CHUNK_MS) ? pdMS_TO_TICKS(DEYE_RS485_READ_CHUNK_MS) : remaining;
     const int read = uart_read_bytes(
       transport->config.uart_port,
       response + *out_response_length,
       expected_response_length - *out_response_length,
-      remaining
+      chunk_timeout
     );
 
     if (read < 0) {
@@ -113,6 +117,7 @@ esp_err_t deye_rs485_uart_exchange(
     }
 
     if (read == 0) {
+      vTaskDelay(1);
       continue;
     }
 

@@ -10,6 +10,7 @@ import {
   Tooltip
 } from "chart.js";
 import { Line } from "react-chartjs-2";
+import QRCode from "qrcode";
 
 import type {
   AuthSession,
@@ -17,7 +18,9 @@ import type {
   Command,
   CreateFirmwareReleaseInput,
   CreateCommandInput,
+  CreateDeviceClaimInput,
   Dashboard,
+  DeviceClaim,
   DeviceState,
   FirmwareRelease,
   HistoryAnchorDate,
@@ -27,6 +30,8 @@ import type {
   OtaDeviceSummary
 } from "../../../packages/contracts/src/index";
 import {
+  createDeviceClaim,
+  cancelDeviceClaim,
   assignDeviceOtaRelease,
   createSite,
   createTenant,
@@ -38,6 +43,7 @@ import {
   getDeviceOtaSummary,
   getDeviceState,
   getHistoricalSeries,
+  listDeviceClaims,
   loginWithEmail,
   loginWithGoogle,
   logout,
@@ -48,7 +54,7 @@ ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip,
 
 const DEFAULT_HISTORY_WINDOW: HistoryWindow = "24h";
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID ?? "";
-type AppView = "dashboard" | "admin" | "admin-create-tenant" | "admin-create-site";
+type AppView = "dashboard" | "admin" | "admin-create-tenant" | "admin-create-site" | "admin-firmware" | "admin-claim-device" | "installer-setup";
 const HISTORY_KEYS: Record<MetricSeries["category"], string[]> = {
   flow: [
     "production.power_w",
@@ -66,12 +72,24 @@ const HISTORY_KEYS: Record<MetricSeries["category"], string[]> = {
 };
 
 function appViewFromHash(hash: string): AppView {
+  if (hash.startsWith("#installer-setup")) {
+    return "installer-setup";
+  }
+
   if (hash === "#admin/create-tenant") {
     return "admin-create-tenant";
   }
 
   if (hash === "#admin/create-site") {
     return "admin-create-site";
+  }
+
+  if (hash === "#admin/firmware") {
+    return "admin-firmware";
+  }
+
+  if (hash === "#admin/claim-device") {
+    return "admin-claim-device";
   }
 
   if (hash === "#admin") {
@@ -583,6 +601,77 @@ function formatProfileDate(timestamp: string) {
     .replace(/-/g, "/");
 }
 
+function formatClaimTimestamp(timestamp: string | null) {
+  if (!timestamp) {
+    return "Not set";
+  }
+
+  return new Intl.DateTimeFormat("en-GB", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date(timestamp));
+}
+
+type InstallerSetupPayload = {
+  deviceId: string;
+  claimCode: string;
+  profileKey: string;
+  cloudBaseUrl: string;
+  displayName?: string;
+  siteName?: string;
+  expiresAt?: string;
+};
+
+function installerSetupPayloadFromHash(hash: string): InstallerSetupPayload | null {
+  const [, query = ""] = hash.split("?");
+  const params = new URLSearchParams(query);
+  const deviceId = params.get("deviceId");
+  const claimCode = params.get("claimCode");
+  const profileKey = params.get("profileKey");
+  const cloudBaseUrl = params.get("cloudBaseUrl");
+
+  if (!deviceId || !claimCode || !profileKey || !cloudBaseUrl) {
+    return null;
+  }
+
+  return {
+    deviceId,
+    claimCode,
+    profileKey,
+    cloudBaseUrl,
+    displayName: params.get("displayName") ?? undefined,
+    siteName: params.get("siteName") ?? undefined,
+    expiresAt: params.get("expiresAt") ?? undefined
+  };
+}
+
+function buildClaimSetupLink(claim: DeviceClaim) {
+  const params = new URLSearchParams({
+    deviceId: claim.deviceId,
+    claimCode: claim.claimCode,
+    profileKey: claim.profileKey,
+    cloudBaseUrl: window.location.origin,
+    displayName: claim.displayName,
+    siteName: claim.siteName,
+    ...(claim.expiresAt ? { expiresAt: claim.expiresAt } : {})
+  });
+
+  return `${window.location.origin}/#installer-setup?${params.toString()}`;
+}
+
+function buildLocalGatewaySetupLink(payload: InstallerSetupPayload) {
+  const params = new URLSearchParams({
+    claimCode: payload.claimCode,
+    otaBaseUrl: payload.cloudBaseUrl,
+    deviceLabel: payload.displayName ?? payload.deviceId
+  });
+
+  return `http://192.168.4.1/?${params.toString()}`;
+}
+
 function formatPowerProfileTick(timestamp: string, window: HistoryWindow) {
   const date = new Date(timestamp);
 
@@ -634,6 +723,161 @@ function ExportIcon() {
         strokeWidth="1.8"
       />
     </svg>
+  );
+}
+
+function ClaimQrCard({ claim }: { claim: DeviceClaim }) {
+  const [qrCodeDataUrl, setQrCodeDataUrl] = useState("");
+  const setupLink = useMemo(() => buildClaimSetupLink(claim), [claim]);
+
+  useEffect(() => {
+    let active = true;
+
+    QRCode.toDataURL(setupLink, {
+      errorCorrectionLevel: "M",
+      margin: 1,
+      width: 220,
+      color: {
+        dark: "#163047",
+        light: "#ffffff"
+      }
+    })
+      .then((nextQrCode) => {
+        if (active) {
+          setQrCodeDataUrl(nextQrCode);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setQrCodeDataUrl("");
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [setupLink]);
+
+  return (
+    <article className="admin-card claim-qr-card">
+      <div>
+        <p className="eyebrow">Installer Packet</p>
+        <h3>QR-ready setup payload</h3>
+      </div>
+      <div className="claim-qr-layout">
+        <div className="claim-qr-preview">
+          {qrCodeDataUrl ? <img src={qrCodeDataUrl} alt={`Setup QR for ${claim.deviceId}`} /> : <div className="claim-qr-placeholder">Generating QR…</div>}
+        </div>
+        <div className="claim-qr-meta">
+          <dl className="admin-facts">
+            <div>
+              <dt>Status</dt>
+              <dd>{claim.status}</dd>
+            </div>
+            <div>
+              <dt>Expires</dt>
+              <dd>{formatClaimTimestamp(claim.expiresAt)}</dd>
+            </div>
+            <div>
+              <dt>Device</dt>
+              <dd>{claim.deviceId}</dd>
+            </div>
+          </dl>
+          <div className="claim-code-block">{claim.claimCode}</div>
+          <label className="reason-field">
+            <span>Setup payload</span>
+            <textarea value={setupLink} readOnly rows={4} />
+          </label>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function InstallerSetupPage({ payload }: { payload: InstallerSetupPayload | null }) {
+  const localGatewayUrl = payload ? buildLocalGatewaySetupLink(payload) : "";
+
+  if (!payload) {
+    return (
+      <main className="shell shell-dashboard">
+        <section className="dashboard-frame installer-frame">
+          <section className="panel installer-panel">
+            <div className="panel-header">
+              <div>
+                <p className="eyebrow">Installer Setup</p>
+                <h2>Setup link is incomplete</h2>
+              </div>
+            </div>
+            <p className="chart-description">This QR or setup URL is missing required claim details. Generate a new claim from the admin console and try again.</p>
+          </section>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main className="shell shell-dashboard">
+      <section className="dashboard-frame installer-frame">
+        <section className="panel installer-panel">
+          <div className="panel-header">
+            <div>
+              <p className="eyebrow">Installer Setup</p>
+              <h2>Commission {payload.displayName ?? payload.deviceId}</h2>
+            </div>
+            <a className="ghost-link-button" href={localGatewayUrl}>
+              Open Local Gateway
+            </a>
+          </div>
+
+          <div className="installer-grid">
+            <article className="admin-card">
+              <h3>Step-by-step</h3>
+              <ol className="installer-steps">
+                <li>Wire the ESP32 to RS485 and power it on.</li>
+                <li>Join the gateway Wi-Fi access point.</li>
+                <li>Open the local setup page on `192.168.4.1`.</li>
+                <li>Check RS485 debug values before claiming.</li>
+                <li>Press `Claim Device` once Wi-Fi and cloud settings are saved.</li>
+              </ol>
+            </article>
+
+            <article className="admin-card">
+              <h3>Claim packet</h3>
+              <dl className="admin-facts installer-facts">
+                <div>
+                  <dt>Device</dt>
+                  <dd>{payload.deviceId}</dd>
+                </div>
+                <div>
+                  <dt>Claim Code</dt>
+                  <dd>{payload.claimCode}</dd>
+                </div>
+                <div>
+                  <dt>Profile</dt>
+                  <dd>{payload.profileKey}</dd>
+                </div>
+                <div>
+                  <dt>Site</dt>
+                  <dd>{payload.siteName ?? "Assigned by admin"}</dd>
+                </div>
+                <div>
+                  <dt>Cloud Base URL</dt>
+                  <dd>{payload.cloudBaseUrl}</dd>
+                </div>
+                <div>
+                  <dt>Expires</dt>
+                  <dd>{formatClaimTimestamp(payload.expiresAt ?? null)}</dd>
+                </div>
+              </dl>
+              <label className="reason-field">
+                <span>Local gateway setup URL</span>
+                <textarea value={localGatewayUrl} readOnly rows={4} />
+              </label>
+            </article>
+          </div>
+        </section>
+      </section>
+    </main>
   );
 }
 
@@ -1306,20 +1550,29 @@ function ControlPanel({
   );
 }
 
-function OtaManagerPanel({
+function FirmwareDeployPage({
+  devices,
+  selectedDeviceId,
   summary,
+  onSelectDevice,
   onAssign,
-  onCreateRelease
+  onCreateRelease,
+  onNavigate
 }: {
+  devices: Dashboard["devices"];
+  selectedDeviceId: string;
   summary: OtaDeviceSummary;
+  onSelectDevice: (deviceId: string) => void;
   onAssign: (input: AssignOtaReleaseInput) => Promise<void>;
   onCreateRelease: (input: CreateFirmwareReleaseInput) => Promise<void>;
+  onNavigate: (view: AppView) => void;
 }) {
   const [selectedReleaseId, setSelectedReleaseId] = useState(summary.releases[0]?.releaseId ?? "");
   const [releaseVersion, setReleaseVersion] = useState("");
   const [artifactUrl, setArtifactUrl] = useState("");
   const [releaseNotes, setReleaseNotes] = useState("OTA package published from ops dashboard");
   const [busy, setBusy] = useState<"assign" | "create" | null>(null);
+  const selectedDevice = devices.find((device) => device.deviceId === selectedDeviceId) ?? devices[0] ?? null;
 
   useEffect(() => {
     if (!summary.releases.some((release) => release.releaseId === selectedReleaseId)) {
@@ -1348,7 +1601,7 @@ function OtaManagerPanel({
     setBusy("create");
     try {
       await onCreateRelease({
-        profileKey: "deye_hybrid_1p_lv",
+        profileKey: selectedDevice?.profileKey ?? "deye_hybrid_1p_lv",
         version: releaseVersion,
         artifactUrl,
         checksum: null,
@@ -1364,76 +1617,110 @@ function OtaManagerPanel({
   }
 
   return (
-    <section className="panel ota-panel">
+    <section className="panel admin-page ota-panel">
       <div className="panel-header">
         <div>
-          <p className="eyebrow">OTA Operations</p>
-          <h2>Firmware rollout manager</h2>
+          <p className="eyebrow">Firmware Operations</p>
+          <h2>Deploy firmware update</h2>
         </div>
-        <span className="status-badge status-online">{summary.currentVersion}</span>
+        <button type="button" className="ghost-link-button" onClick={() => onNavigate("admin")}>
+          Back to admin
+        </button>
       </div>
 
-      <p className="chart-description">
-        Device channel: <strong>{summary.channel}</strong>. Queue releases for the gateway, then let the ESP32 local agent check,
-        download, and report install status back to this service.
-      </p>
+      <div className="admin-page-grid firmware-page-grid">
+        <article className="admin-card admin-page-summary">
+          <h3>Target device</h3>
+          <label className="reason-field">
+            <span>Gateway</span>
+            <select value={selectedDeviceId} onChange={(event) => onSelectDevice(event.target.value)}>
+              {devices.map((device) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label} · {device.profileKey} · {device.status}
+                </option>
+              ))}
+            </select>
+          </label>
 
-      <div className="ota-grid">
-        <article className="ota-card">
-          <h3>Assign existing release</h3>
-          <select value={selectedReleaseId} onChange={(event) => setSelectedReleaseId(event.target.value)}>
-            {summary.releases.map((release) => (
-              <option key={release.releaseId} value={release.releaseId}>
-                {release.version} · {release.channel} · {release.status}
-              </option>
-            ))}
-          </select>
-          <button type="button" className="chip chip-active ota-action" disabled={!selectedReleaseId || busy !== null} onClick={handleAssign}>
-            {busy === "assign" ? "Assigning..." : "Assign To Device"}
-          </button>
+          <div className="admin-grid firmware-stat-grid">
+            <article className="admin-card firmware-stat-card">
+              <h3>Current version</h3>
+              <strong>{summary.currentVersion}</strong>
+              <p className="chart-description">Reported by the ESP32 edge agent.</p>
+            </article>
+            <article className="admin-card firmware-stat-card">
+              <h3>OTA channel</h3>
+              <strong>{summary.channel}</strong>
+              <p className="chart-description">New releases default to this rollout channel.</p>
+            </article>
+            <article className="admin-card firmware-stat-card">
+              <h3>Deployments</h3>
+              <strong>{summary.deployments.length}</strong>
+              <p className="chart-description">Historical installs and pending assignments.</p>
+            </article>
+          </div>
+
+          <p className="chart-description">
+            Queue releases for the selected gateway, then let the ESP32 local agent check, download, and report install status back
+            to this service.
+          </p>
         </article>
 
-        <article className="ota-card">
-          <h3>Create new release</h3>
-          <input placeholder="0.2.1" value={releaseVersion} onChange={(event) => setReleaseVersion(event.target.value)} />
-          <input
-            placeholder="https://downloads.example.com/firmware/deye-edge-agent.bin"
-            value={artifactUrl}
-            onChange={(event) => setArtifactUrl(event.target.value)}
-          />
-          <input placeholder="Release notes" value={releaseNotes} onChange={(event) => setReleaseNotes(event.target.value)} />
-          <button type="button" className="chip chip-active ota-action" disabled={busy !== null || !releaseVersion || !artifactUrl} onClick={handleCreateRelease}>
-            {busy === "create" ? "Publishing..." : "Publish Release"}
-          </button>
-        </article>
-      </div>
+        <div className="ota-grid">
+          <article className="ota-card">
+            <h3>Assign existing release</h3>
+            <select value={selectedReleaseId} onChange={(event) => setSelectedReleaseId(event.target.value)}>
+              {summary.releases.map((release) => (
+                <option key={release.releaseId} value={release.releaseId}>
+                  {release.version} · {release.channel} · {release.status}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="chip chip-active ota-action" disabled={!selectedReleaseId || busy !== null} onClick={handleAssign}>
+              {busy === "assign" ? "Assigning..." : "Assign To Device"}
+            </button>
+          </article>
 
-      <div className="ota-lists">
-        <article className="ota-card">
-          <h3>Release registry</h3>
-          <ul className="history-list">
-            {summary.releases.map((release: FirmwareRelease) => (
-              <li key={release.releaseId}>
-                <strong>{release.version}</strong>
-                <span>{release.status}</span>
-                <em>{release.notes}</em>
-              </li>
-            ))}
-          </ul>
-        </article>
+          <article className="ota-card">
+            <h3>Create new release</h3>
+            <input placeholder="0.2.1" value={releaseVersion} onChange={(event) => setReleaseVersion(event.target.value)} />
+            <input
+              placeholder="https://downloads.example.com/firmware/deye-edge-agent.bin"
+              value={artifactUrl}
+              onChange={(event) => setArtifactUrl(event.target.value)}
+            />
+            <input placeholder="Release notes" value={releaseNotes} onChange={(event) => setReleaseNotes(event.target.value)} />
+            <button type="button" className="chip chip-active ota-action" disabled={busy !== null || !releaseVersion || !artifactUrl} onClick={handleCreateRelease}>
+              {busy === "create" ? "Publishing..." : "Publish Release"}
+            </button>
+          </article>
 
-        <article className="ota-card">
-          <h3>Device deployments</h3>
-          <ul className="history-list">
-            {summary.deployments.map((deployment) => (
-              <li key={deployment.deploymentId}>
-                <strong>{deployment.targetVersion}</strong>
-                <span>{deployment.status}</span>
-                <em>{deployment.lastError ?? "Awaiting device check-in"}</em>
-              </li>
-            ))}
-          </ul>
-        </article>
+          <article className="ota-card">
+            <h3>Release registry</h3>
+            <ul className="history-list">
+              {summary.releases.map((release: FirmwareRelease) => (
+                <li key={release.releaseId}>
+                  <strong>{release.version}</strong>
+                  <span>{release.status}</span>
+                  <em>{release.notes}</em>
+                </li>
+              ))}
+            </ul>
+          </article>
+
+          <article className="ota-card">
+            <h3>Device deployments</h3>
+            <ul className="history-list">
+              {summary.deployments.map((deployment) => (
+                <li key={deployment.deploymentId}>
+                  <strong>{deployment.targetVersion}</strong>
+                  <span>{deployment.status}</span>
+                  <em>{deployment.lastError ?? "Awaiting device check-in"}</em>
+                </li>
+              ))}
+            </ul>
+          </article>
+        </div>
       </div>
     </section>
   );
@@ -1632,8 +1919,14 @@ function AdminConsoleBar({
             <button type="button" className={currentView === "admin-create-site" ? "chip chip-active" : "chip"} onClick={() => onNavigate("admin-create-site")}>
               Create Site
             </button>
+            <button type="button" className={currentView === "admin-claim-device" ? "chip chip-active" : "chip"} onClick={() => onNavigate("admin-claim-device")}>
+              Claim Device
+            </button>
+            <button type="button" className={currentView === "admin-firmware" ? "chip chip-active" : "chip"} onClick={() => onNavigate("admin-firmware")}>
+              Firmware Deploy
+            </button>
           </div>
-          <p className="chart-description">Use dedicated setup pages for tenant onboarding and site creation.</p>
+          <p className="chart-description">Use dedicated setup pages for tenant onboarding, site creation, and firmware rollout operations.</p>
         </article>
 
         <article className="admin-card">
@@ -1806,14 +2099,194 @@ function SiteCreatePage({
   );
 }
 
+function ClaimDevicePage({
+  session,
+  claims,
+  onCreateClaim,
+  onCancelClaim,
+  onSelectSite,
+  onNavigate
+}: {
+  session: AuthSession;
+  claims: DeviceClaim[];
+  onCreateClaim: (input: CreateDeviceClaimInput) => Promise<DeviceClaim>;
+  onCancelClaim: (claimId: string) => Promise<void>;
+  onSelectSite: (siteId: string) => void;
+  onNavigate: (view: AppView) => void;
+}) {
+  const [siteId, setSiteId] = useState(session.sites[0]?.siteId ?? "");
+  const [deviceId, setDeviceId] = useState("deye-gateway-03");
+  const [profileKey, setProfileKey] = useState("deye_hybrid_1p_lv");
+  const [displayName, setDisplayName] = useState("Installer Gateway");
+  const [expiresInHours, setExpiresInHours] = useState(72);
+  const [busy, setBusy] = useState(false);
+  const [cancelBusyClaimId, setCancelBusyClaimId] = useState<string | null>(null);
+  const [lastClaim, setLastClaim] = useState<DeviceClaim | null>(null);
+
+  useEffect(() => {
+    if (!session.sites.some((site) => site.siteId === siteId)) {
+      setSiteId(session.sites[0]?.siteId ?? "");
+    }
+  }, [session.sites, siteId]);
+
+  const visibleClaims = useMemo(() => claims.filter((claim) => claim.siteId === siteId), [claims, siteId]);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!siteId) {
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const claim = await onCreateClaim({
+        siteId,
+        deviceId,
+        profileKey,
+        displayName,
+        expiresInHours
+      });
+      setLastClaim(claim);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelClaim(claimId: string) {
+    setCancelBusyClaimId(claimId);
+    try {
+      await onCancelClaim(claimId);
+      if (lastClaim?.claimId === claimId) {
+        setLastClaim(null);
+      }
+    } finally {
+      setCancelBusyClaimId(null);
+    }
+  }
+
+  return (
+    <section className="panel admin-page">
+      <div className="panel-header">
+        <div>
+          <p className="eyebrow">Provisioning</p>
+          <h2>Claim device</h2>
+        </div>
+        <button type="button" className="ghost-link-button" onClick={() => onNavigate("admin")}>
+          Back to admin
+        </button>
+      </div>
+
+      <div className="admin-page-grid claim-page-grid">
+        <form className="auth-form admin-page-form" onSubmit={handleSubmit}>
+          <label className="reason-field">
+            <span>Site</span>
+            <select
+              value={siteId}
+              onChange={(event) => {
+                setSiteId(event.target.value);
+                onSelectSite(event.target.value);
+              }}
+            >
+              {session.sites.map((site) => (
+                <option key={site.siteId} value={site.siteId}>
+                  {site.name} · {site.timezone}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="reason-field">
+            <span>Device ID</span>
+            <input value={deviceId} onChange={(event) => setDeviceId(event.target.value)} />
+          </label>
+
+          <label className="reason-field">
+            <span>Profile key</span>
+            <input value={profileKey} onChange={(event) => setProfileKey(event.target.value)} />
+          </label>
+
+          <label className="reason-field">
+            <span>Display name</span>
+            <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+          </label>
+
+          <label className="reason-field">
+            <span>Claim expiry</span>
+            <select value={expiresInHours} onChange={(event) => setExpiresInHours(Number(event.target.value))}>
+              <option value={24}>24 hours</option>
+              <option value={72}>72 hours</option>
+              <option value={168}>7 days</option>
+            </select>
+          </label>
+
+          <button type="submit" className="chip chip-active" disabled={busy || !siteId}>
+            {busy ? "Generating..." : "Generate Claim Code"}
+          </button>
+
+          {lastClaim ? (
+            <article className="admin-card claim-result-card">
+              <h3>Installer handoff</h3>
+              <div className="claim-code-block">{lastClaim.claimCode}</div>
+              <p className="chart-description">
+                1. Power on the ESP32 and join its setup Wi-Fi.
+                <br />
+                2. Open the local web page and enter Wi-Fi plus the cloud base URL.
+                <br />
+                3. Paste this claim code and press <strong>Claim Device</strong>.
+              </p>
+              <p className="chart-description">This claim expires on {formatClaimTimestamp(lastClaim.expiresAt)}.</p>
+            </article>
+          ) : null}
+        </form>
+
+        <article className="admin-card admin-page-summary">
+          <h3>Site claim queue</h3>
+          <ul className="history-list">
+            {visibleClaims.length === 0 ? <li>No claim codes created for this site yet.</li> : null}
+            {visibleClaims.map((claim) => (
+              <li key={claim.claimId}>
+                <div className="claim-queue-row">
+                  <div className="claim-queue-copy">
+                    <strong>{claim.displayName}</strong>
+                    <span>
+                      {claim.status} · {claim.claimCode}
+                    </span>
+                    <em>
+                      {claim.deviceId} · expires {formatClaimTimestamp(claim.expiresAt)}
+                    </em>
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost-link-button"
+                    onClick={() => handleCancelClaim(claim.claimId)}
+                    disabled={claim.status !== "pending" || cancelBusyClaimId === claim.claimId}
+                    aria-label={`Cancel claim ${claim.deviceId}`}
+                  >
+                    {cancelBusyClaimId === claim.claimId ? "Cancelling..." : "Cancel"}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </article>
+
+        {lastClaim ? <ClaimQrCard claim={lastClaim} /> : null}
+      </div>
+    </section>
+  );
+}
+
 export function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [currentView, setCurrentView] = useState<AppView>(() => appViewFromHash(window.location.hash));
+  const installerSetupPayload = useMemo(() => installerSetupPayloadFromHash(window.location.hash), [currentView]);
   const [selectedSiteId, setSelectedSiteId] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [deviceState, setDeviceState] = useState<DeviceState | null>(null);
   const [commands, setCommands] = useState<Command[]>([]);
   const [otaSummary, setOtaSummary] = useState<OtaDeviceSummary | null>(null);
+  const [selectedOtaDeviceId, setSelectedOtaDeviceId] = useState<string | null>(null);
+  const [deviceClaims, setDeviceClaims] = useState<DeviceClaim[]>([]);
   const [historyCharts, setHistoryCharts] = useState<MetricSeries[]>([]);
   const [historyAnchorDate, setHistoryAnchorDate] = useState<HistoryAnchorDate>(todayAnchorDate);
   const [historyCategory, setHistoryCategory] = useState<MetricSeries["category"]>("flow");
@@ -1830,11 +2303,16 @@ export function App() {
       setDeviceState(null);
       setCommands([]);
       setOtaSummary(null);
+      setSelectedOtaDeviceId(null);
+      setDeviceClaims([]);
       return;
     }
 
     const nextDashboard = await getDashboard(siteId);
     const primaryDeviceId = nextDashboard.devices[0]?.deviceId ?? null;
+    const nextOtaDeviceId =
+      (selectedOtaDeviceId && nextDashboard.devices.some((device) => device.deviceId === selectedOtaDeviceId) ? selectedOtaDeviceId : null) ??
+      primaryDeviceId;
 
     setDashboard(nextDashboard);
 
@@ -1842,19 +2320,22 @@ export function App() {
       setDeviceState(null);
       setCommands([]);
       setOtaSummary(null);
+      setSelectedOtaDeviceId(null);
       setHistoryCharts([]);
+      setDeviceClaims([]);
       return;
     }
 
     const [nextDeviceState, nextCommands, nextOtaSummary] = await Promise.all([
       getDeviceState(primaryDeviceId),
       getDeviceCommands(primaryDeviceId),
-      getDeviceOtaSummary(primaryDeviceId)
+      nextOtaDeviceId ? getDeviceOtaSummary(nextOtaDeviceId) : Promise.resolve(null)
     ]);
 
     setDeviceState(nextDeviceState);
     setCommands(nextCommands.commands);
     setOtaSummary(nextOtaSummary);
+    setSelectedOtaDeviceId(nextOtaDeviceId);
   }
 
   async function reloadHistory(category: MetricSeries["category"], window: HistoryWindow, anchorDate: HistoryAnchorDate) {
@@ -1906,6 +2387,8 @@ export function App() {
       setDeviceState(null);
       setCommands([]);
       setOtaSummary(null);
+      setSelectedOtaDeviceId(null);
+      setDeviceClaims([]);
       return;
     }
 
@@ -1924,6 +2407,32 @@ export function App() {
     });
   }, [dashboard?.devices, historyAnchorDate, historyCategory, historyWindow]);
 
+  useEffect(() => {
+    if (!session || !selectedSiteId) {
+      setDeviceClaims([]);
+      return;
+    }
+
+    listDeviceClaims(selectedSiteId)
+      .then((claims) => setDeviceClaims(claims))
+      .catch((nextError) => {
+        setError(nextError instanceof Error ? nextError.message : "Unknown error");
+      });
+  }, [selectedSiteId, session]);
+
+  useEffect(() => {
+    if (!selectedOtaDeviceId) {
+      setOtaSummary(null);
+      return;
+    }
+
+    getDeviceOtaSummary(selectedOtaDeviceId)
+      .then((summary) => setOtaSummary(summary))
+      .catch((nextError) => {
+        setError(nextError instanceof Error ? nextError.message : "Unknown error");
+      });
+  }, [selectedOtaDeviceId]);
+
   async function refreshSession() {
     const nextSession = await getAuthSession();
     setSession(nextSession);
@@ -1936,14 +2445,25 @@ export function App() {
     window.location.hash =
       view === "dashboard"
         ? ""
+        : view === "installer-setup"
+          ? "installer-setup"
         : view === "admin"
           ? "admin"
           : view === "admin-create-tenant"
             ? "admin/create-tenant"
-            : "admin/create-site";
+            : view === "admin-create-site"
+              ? "admin/create-site"
+              : view === "admin-firmware"
+                ? "admin/firmware"
+                : "admin/claim-device";
   }
 
   function renderAdminWorkspace() {
+    const firmwareDeviceId =
+      (selectedOtaDeviceId && dashboard?.devices.some((device) => device.deviceId === selectedOtaDeviceId) ? selectedOtaDeviceId : null) ??
+      dashboard?.devices[0]?.deviceId ??
+      null;
+
     return (
       <>
         <AdminConsoleBar
@@ -1958,6 +2478,25 @@ export function App() {
           <TenantCreatePage session={session} onCreateTenant={handleCreateTenant} onNavigate={navigateTo} />
         ) : currentView === "admin-create-site" ? (
           <SiteCreatePage session={session} onCreateSite={handleCreateSite} onNavigate={navigateTo} />
+        ) : currentView === "admin-claim-device" ? (
+          <ClaimDevicePage
+            session={session}
+            claims={deviceClaims}
+            onCreateClaim={handleCreateDeviceClaim}
+            onCancelClaim={handleCancelDeviceClaim}
+            onSelectSite={setSelectedSiteId}
+            onNavigate={navigateTo}
+          />
+        ) : currentView === "admin-firmware" && dashboard && otaSummary && firmwareDeviceId ? (
+          <FirmwareDeployPage
+            devices={dashboard.devices}
+            selectedDeviceId={firmwareDeviceId}
+            summary={otaSummary}
+            onSelectDevice={setSelectedOtaDeviceId}
+            onAssign={handleAssignOtaRelease}
+            onCreateRelease={handleCreateFirmwareRelease}
+            onNavigate={navigateTo}
+          />
         ) : (
           <section className="panel admin-page">
             <div className="panel-header">
@@ -1984,6 +2523,22 @@ export function App() {
                 <p className="chart-description">Attach operational sites to a tenant before moving back to the monitoring dashboard.</p>
                 <button type="button" className="chip chip-active" onClick={() => navigateTo("admin-create-site")}>
                   Go to Create Site
+                </button>
+              </article>
+
+              <article className="admin-card admin-page-summary">
+                <h3>Device claim</h3>
+                <p className="chart-description">Generate claim codes for shipped ESP32 gateways so installers can bind them to a real site during setup.</p>
+                <button type="button" className="chip chip-active" onClick={() => navigateTo("admin-claim-device")}>
+                  Go to Claim Device
+                </button>
+              </article>
+
+              <article className="admin-card admin-page-summary">
+                <h3>Firmware deploy</h3>
+                <p className="chart-description">Publish OTA releases and assign them to ESP32 gateways from a dedicated deployment workspace.</p>
+                <button type="button" className="chip chip-active" onClick={() => navigateTo("admin-firmware")}>
+                  Go to Firmware Deploy
                 </button>
               </article>
             </div>
@@ -2048,6 +2603,8 @@ export function App() {
     setDeviceState(null);
     setCommands([]);
     setOtaSummary(null);
+    setSelectedOtaDeviceId(null);
+    setDeviceClaims([]);
     setHistoryCharts([]);
     setError(null);
   }
@@ -2063,6 +2620,23 @@ export function App() {
     setSelectedSiteId(site.siteId || nextSession.sites[0]?.siteId || null);
   }
 
+  async function handleCreateDeviceClaim(input: CreateDeviceClaimInput) {
+    const claim = await createDeviceClaim(input);
+    if (selectedSiteId === input.siteId) {
+      const claims = await listDeviceClaims(input.siteId);
+      setDeviceClaims(claims);
+    }
+    return claim;
+  }
+
+  async function handleCancelDeviceClaim(claimId: string) {
+    const claim = await cancelDeviceClaim(claimId);
+    if (selectedSiteId === claim.siteId) {
+      const claims = await listDeviceClaims(claim.siteId);
+      setDeviceClaims(claims);
+    }
+  }
+
   async function handleCreateCommand(input: CreateCommandInput) {
     const primaryDeviceId = dashboard?.devices[0]?.deviceId;
     if (!primaryDeviceId) {
@@ -2075,22 +2649,32 @@ export function App() {
   }
 
   async function handleAssignOtaRelease(input: AssignOtaReleaseInput) {
-    const primaryDeviceId = dashboard?.devices[0]?.deviceId;
-    if (!primaryDeviceId) {
+    if (!selectedOtaDeviceId) {
       return;
     }
 
-    await assignDeviceOtaRelease(primaryDeviceId, input);
-    await reload();
+    await assignDeviceOtaRelease(selectedOtaDeviceId, input);
+    const summary = await getDeviceOtaSummary(selectedOtaDeviceId);
+    setOtaSummary(summary);
   }
 
   async function handleCreateFirmwareRelease(input: CreateFirmwareReleaseInput) {
     await createFirmwareRelease(input);
+    if (selectedOtaDeviceId) {
+      const summary = await getDeviceOtaSummary(selectedOtaDeviceId);
+      setOtaSummary(summary);
+      return;
+    }
+
     await reload();
   }
 
   if (loading) {
     return <main className="shell loading">Loading fleet dashboard…</main>;
+  }
+
+  if (currentView === "installer-setup") {
+    return <InstallerSetupPage payload={installerSetupPayload} />;
   }
 
   if (!session) {
@@ -2137,7 +2721,7 @@ export function App() {
     );
   }
 
-  if (!deviceState || !otaSummary) {
+  if (!deviceState) {
     return (
       <main className="shell shell-dashboard">
         <section className="dashboard-frame">
@@ -2270,11 +2854,6 @@ export function App() {
                   <ControlPanel state={deviceState} commands={commands} onCreateCommand={handleCreateCommand} />
                 </section>
 
-                <OtaManagerPanel
-                  summary={otaSummary}
-                  onAssign={handleAssignOtaRelease}
-                  onCreateRelease={handleCreateFirmwareRelease}
-                />
               </div>
             </section>
           </>

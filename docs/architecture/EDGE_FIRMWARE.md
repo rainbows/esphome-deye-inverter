@@ -89,7 +89,7 @@ Current implemented pieces:
 - `apps/firmware/esp32/main/deye_rs485_uart.*`
   - initializes the ESP-IDF UART driver for RS485 half-duplex operation on the Waveshare board
 - `apps/firmware/esp32/main/deye_device_settings.*`
-  - persists Wi-Fi, OTA base URL, OTA channel, OTA auto-apply policy, local device label, and local admin password in NVS
+  - persists Wi-Fi, OTA base URL, claim code, claimed tenant/site scope, OTA channel, OTA auto-apply policy, local device label, and local admin password in NVS
 - `apps/firmware/esp32/main/deye_wifi_manager.*`
   - boots the device into local setup AP mode
   - applies station credentials and exposes current Wi-Fi status
@@ -99,6 +99,8 @@ Current implemented pieces:
   - serves the on-device web UI for Wi-Fi setup, OTA check, and RS485 debug inspection
   - enforces a local authenticated session before exposing setup and debug endpoints
   - lets installers manually trigger a pending OTA install or opt into automatic background apply
+  - lets installers submit a claim code to bind the gateway to a tenant and site
+  - can prefill `claimCode`, `deviceLabel`, and `otaBaseUrl` from local-page query parameters for installer handoff links
 - `apps/firmware/esp32/main/deye_ota_client.*`
   - checks `/v1/devices/{deviceId}/ota/assignment`
   - reports `/v1/devices/{deviceId}/ota/report`
@@ -107,6 +109,7 @@ Current implemented pieces:
   - starts the MQTT client against the configured broker
   - publishes raw telemetry, retained state snapshots, online status events, and command lifecycle payloads
   - subscribes to `command/request` and queues inbound control messages for runtime processing
+  - can switch MQTT topic scope to claimed tenant/site values stored in NVS
 - `apps/firmware/esp32/main/deye_command_handler.*`
   - parses `command/request` payloads from the MQTT contract
   - validates control targets against the generated profile

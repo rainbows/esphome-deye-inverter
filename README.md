@@ -33,6 +33,7 @@ Installation & Presentation: https://youtu.be/iJjsA_MzmnE [PL]
 - **[Configuration](docs/CONFIGURATION.md)**: Configuration options, parameters, and update instructions.
 - **[Troubleshooting](docs/TROUBLESHOOTING.md)**: Common issues and solutions.
 - **[Platform Architecture](docs/architecture/README.md)**: Production-ready edge-to-cloud architecture, MQTT contracts, API blueprint, and database schema for a standalone service.
+- **[Device Onboarding](docs/architecture/DEVICE_ONBOARDING.md)**: Installer-first setup flow from first boot to claimed and online gateway.
 - **[Contributing](docs/CONTRIBUTING.md)**: Guidelines for contributing to the project.
 
 ## 🧪 Standalone Platform Dev Runtime
@@ -64,6 +65,7 @@ This repository now also contains a standalone web + API prototype backed by a r
 - web login now supports email/password plus Google Identity Services
 - set `GOOGLE_CLIENT_ID` for backend token verification and `VITE_GOOGLE_CLIENT_ID` for the browser sign-in button if you want Google login enabled
 - demo local admin account: `admin@example.com` / `password123`
+- the admin workspace now has dedicated pages for `Create Tenant`, `Create Site`, `Claim Device`, and `Firmware Deploy`
 - the Docker `web` container serves the built React app on `http://127.0.0.1:4173` and reverse-proxies `/v1` plus `/health` to the API container
 - `npm run stack:up` starts the core services only: `postgres`, `api`, `web`
 - `npm run stack:iot:up` adds the optional ingest profile: `emqx` and `mqtt-worker`
@@ -71,6 +73,15 @@ This repository now also contains a standalone web + API prototype backed by a r
 - runtime env files such as `.env`, `.env.production`, and `deploy/production.env` are gitignored so secrets stay outside repository history
 - staging and production env templates now live under [deploy/staging.env.example](deploy/staging.env.example) and [deploy/production.env.example](deploy/production.env.example)
 - a production-oriented compose file now lives at [docker-compose.production.yml](docker-compose.production.yml)
+- production defaults are now aligned for Nginx Proxy Manager style deployments:
+- web: `8280`
+- mqtt: `8281`
+- emqx dashboard: `8283`
+- deploy shortcuts:
+- `npm run deploy:prod`
+- `npm run deploy:prod:ps`
+- `npm run deploy:prod:logs`
+- `npm run deploy:prod:down`
 - copy settings from [.env.example](.env.example) if you want to override connection details
 - CI now runs a Docker stack smoke workflow at [.github/workflows/platform-stack-smoke.yml](.github/workflows/platform-stack-smoke.yml) to verify `MQTT -> worker -> DB -> API`
 

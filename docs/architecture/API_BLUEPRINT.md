@@ -87,6 +87,9 @@ This document defines the external and internal service responsibilities for the
 
 - `POST /v1/admin/tenants`
 - `POST /v1/admin/sites`
+- `GET /v1/admin/device-claims?siteId={siteId}`
+- `POST /v1/admin/device-claims`
+- `POST /v1/admin/device-claims/{claimId}/cancel`
 - authenticated sessions return tenant and site memberships via `GET /v1/auth/session`
 
 ### Devices
@@ -94,6 +97,7 @@ This document defines the external and internal service responsibilities for the
 - `GET /v1/sites/{siteId}/devices`
 - `GET /v1/devices/{deviceId}`
 - `POST /v1/devices/claim`
+- `POST /v1/provision/claim`
 - `PATCH /v1/devices/{deviceId}`
 - `POST /v1/devices/{deviceId}/reassign-profile`
 
@@ -211,6 +215,69 @@ Response:
 ```
 
 The frontend `Power Profile` date navigator should drive the `date` query parameter directly so operators can page through daily history without changing routes or reloading the full dashboard.
+
+## Example Create Device Claim
+
+`POST /v1/admin/device-claims`
+
+```json
+{
+  "siteId": "site-bangkok-demo",
+  "deviceId": "deye-gateway-03",
+  "profileKey": "deye_hybrid_1p_lv",
+  "displayName": "Installer Gateway 03",
+  "expiresInHours": 72
+}
+```
+
+Response:
+
+```json
+{
+  "claimId": "claim-03",
+  "deviceId": "deye-gateway-03",
+  "tenantId": "tenant-solar-ops",
+  "tenantName": "Solar Ops Demo",
+  "siteId": "site-bangkok-demo",
+  "siteName": "Bangkok Pilot Fleet",
+  "profileKey": "deye_hybrid_1p_lv",
+  "displayName": "Installer Gateway 03",
+  "claimCode": "ABCD-1234",
+  "status": "pending",
+  "createdAt": "2026-04-13T12:40:00.000Z",
+  "expiresAt": "2026-04-16T12:40:00.000Z",
+  "claimedAt": null,
+  "cancelledAt": null
+}
+```
+
+## Example Provision Claim
+
+`POST /v1/provision/claim`
+
+```json
+{
+  "deviceId": "deye-gateway-03",
+  "claimCode": "ABCD-1234",
+  "profileKey": "deye_hybrid_1p_lv",
+  "displayName": "Installer Gateway 03",
+  "currentVersion": "0.2.3"
+}
+```
+
+Response:
+
+```json
+{
+  "deviceId": "deye-gateway-03",
+  "tenantId": "tenant-solar-ops",
+  "siteId": "site-bangkok-demo",
+  "profileKey": "deye_hybrid_1p_lv",
+  "displayName": "Installer Gateway 03",
+  "otaChannel": "stable",
+  "claimedAt": "2026-04-13T13:40:00.000Z"
+}
+```
 
 ## Example OTA Assignment Query
 

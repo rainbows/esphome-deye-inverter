@@ -7,7 +7,9 @@ import type {
   AuthSession,
   AuthUser,
   Command,
+  CreateDeviceClaimInput,
   ControlDefinition,
+  DeviceClaim,
   CreateSiteInput,
   CreateFirmwareReleaseInput,
   CreateTenantInput,
@@ -27,6 +29,8 @@ import type {
   OtaDeployment,
   OtaDeviceSummary,
   OtaStatusReportInput,
+  ProvisionClaimInput,
+  ProvisionClaimResult,
   StateMetric,
   TelemetryIngestInput,
   TelemetryIngestResult
@@ -111,6 +115,23 @@ type UserRow = QueryResultRow & {
 type MembershipRow = QueryResultRow & {
   tenant_id: string;
   role: Membership["role"];
+};
+
+type DeviceClaimRow = QueryResultRow & {
+  claim_id: string;
+  device_id: string;
+  tenant_id: string;
+  tenant_name: string;
+  site_id: string;
+  site_name: string;
+  profile_key: string;
+  display_name: string;
+  claim_code: string;
+  status: DeviceClaim["status"];
+  created_at: string;
+  expires_at: string | null;
+  claimed_at: string | null;
+  cancelled_at: string | null;
 };
 
 type SeriesMetaRow = QueryResultRow & {
@@ -288,6 +309,10 @@ function toOtaDeployment(row: OtaDeploymentRow): OtaDeployment {
   };
 }
 
+function addHours(timestamp: Date, hours: number) {
+  return new Date(timestamp.getTime() + hours * 60 * 60 * 1000).toISOString();
+}
+
 function createId(prefix: string) {
   return `${prefix}-${Date.now()}-${randomBytes(4).toString("hex")}`;
 }
@@ -334,6 +359,31 @@ function toAuthUser(row: UserRow): AuthUser {
     provider: row.provider,
     createdAt: new Date(row.created_at).toISOString()
   };
+}
+
+function toDeviceClaim(row: DeviceClaimRow): DeviceClaim {
+  return {
+    claimId: row.claim_id,
+    deviceId: row.device_id,
+    tenantId: row.tenant_id,
+    tenantName: row.tenant_name,
+    siteId: row.site_id,
+    siteName: row.site_name,
+    profileKey: row.profile_key,
+    displayName: row.display_name,
+    claimCode: row.claim_code,
+    status: row.status,
+    createdAt: new Date(row.created_at).toISOString(),
+    expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    claimedAt: row.claimed_at ? new Date(row.claimed_at).toISOString() : null,
+    cancelledAt: row.cancelled_at ? new Date(row.cancelled_at).toISOString() : null
+  };
+}
+
+function createClaimCode() {
+  const letters = randomBytes(2).toString("hex").toUpperCase();
+  const numbers = randomBytes(2).toString("hex").toUpperCase();
+  return `${letters}-${numbers}`;
 }
 
 function toMembership(row: MembershipRow): Membership {
@@ -797,6 +847,140 @@ async function fetchDevice(deviceId: string, database: Database) {
   );
 
   return result.rows[0] ?? null;
+}
+
+async function requireSiteAdminAccess(userId: string, siteId: string, database: Database) {
+  const result = await database.pool.query<SiteRow & MembershipRow>(
+    `
+      SELECT sites.site_id, sites.tenant_id, sites.name, sites.timezone, sites.created_at, memberships.role
+      FROM sites
+      INNER JOIN user_memberships AS memberships
+        ON memberships.tenant_id = sites.tenant_id
+      WHERE memberships.user_id = $1
+        AND sites.site_id = $2
+      LIMIT 1
+    `,
+    [userId, siteId]
+  );
+
+  const site = result.rows[0];
+  if (!site || (site.role !== "owner" && site.role !== "admin")) {
+    throw new Error("You do not have permission to manage devices in this site");
+  }
+
+  return site;
+}
+
+async function syncExpiredClaims(database: Database) {
+  await database.pool.query(
+    `
+      UPDATE device_claims
+      SET status = 'expired'
+      WHERE status = 'pending'
+        AND expires_at IS NOT NULL
+        AND expires_at <= now()
+    `
+  );
+}
+
+async function fetchDeviceClaimsBySite(siteId: string, database: Database) {
+  await syncExpiredClaims(database);
+  const result = await database.pool.query<DeviceClaimRow>(
+    `
+      SELECT
+        claims.claim_id,
+        claims.device_id,
+        claims.tenant_id,
+        tenants.name AS tenant_name,
+        claims.site_id,
+        sites.name AS site_name,
+        claims.profile_key,
+        claims.display_name,
+        claims.claim_code,
+        claims.status,
+        claims.created_at,
+        claims.expires_at,
+        claims.claimed_at,
+        claims.cancelled_at
+      FROM device_claims AS claims
+      INNER JOIN tenants
+        ON tenants.tenant_id = claims.tenant_id
+      INNER JOIN sites
+        ON sites.site_id = claims.site_id
+      WHERE claims.site_id = $1
+      ORDER BY claims.created_at DESC
+    `,
+    [siteId]
+  );
+
+  return result.rows.map(toDeviceClaim);
+}
+
+async function fetchDeviceClaimByCode(deviceId: string, claimCode: string, database: Database) {
+  await syncExpiredClaims(database);
+  const result = await database.pool.query<DeviceClaimRow>(
+    `
+      SELECT
+        claims.claim_id,
+        claims.device_id,
+        claims.tenant_id,
+        tenants.name AS tenant_name,
+        claims.site_id,
+        sites.name AS site_name,
+        claims.profile_key,
+        claims.display_name,
+        claims.claim_code,
+        claims.status,
+        claims.created_at,
+        claims.expires_at,
+        claims.claimed_at,
+        claims.cancelled_at
+      FROM device_claims AS claims
+      INNER JOIN tenants
+        ON tenants.tenant_id = claims.tenant_id
+      INNER JOIN sites
+        ON sites.site_id = claims.site_id
+      WHERE claims.device_id = $1
+        AND claims.claim_code = $2
+      LIMIT 1
+    `,
+    [deviceId, claimCode]
+  );
+
+  return result.rows[0] ? toDeviceClaim(result.rows[0]) : null;
+}
+
+async function fetchDeviceClaimById(claimId: string, database: Database) {
+  await syncExpiredClaims(database);
+  const result = await database.pool.query<DeviceClaimRow>(
+    `
+      SELECT
+        claims.claim_id,
+        claims.device_id,
+        claims.tenant_id,
+        tenants.name AS tenant_name,
+        claims.site_id,
+        sites.name AS site_name,
+        claims.profile_key,
+        claims.display_name,
+        claims.claim_code,
+        claims.status,
+        claims.created_at,
+        claims.expires_at,
+        claims.claimed_at,
+        claims.cancelled_at
+      FROM device_claims AS claims
+      INNER JOIN tenants
+        ON tenants.tenant_id = claims.tenant_id
+      INNER JOIN sites
+        ON sites.site_id = claims.site_id
+      WHERE claims.claim_id = $1
+      LIMIT 1
+    `,
+    [claimId]
+  );
+
+  return result.rows[0] ? toDeviceClaim(result.rows[0]) : null;
 }
 
 async function fetchMetrics(deviceId: string, database: Database) {
@@ -1613,6 +1797,211 @@ export async function createAppStore(options: DatabaseOptions = {}) {
 
       const site = await fetchSite(siteId, database);
       return site ? toAdminSite(site) : null;
+    },
+
+    async listDeviceClaims(userId: string, siteId: string) {
+      await requireSiteAdminAccess(userId, siteId, database);
+      return fetchDeviceClaimsBySite(siteId, database);
+    },
+
+    async createDeviceClaim(userId: string, input: CreateDeviceClaimInput) {
+      const site = await requireSiteAdminAccess(userId, input.siteId, database);
+      const tenant = await fetchTenant(site.tenant_id, database);
+      if (!tenant) {
+        throw new Error("Tenant not found for site");
+      }
+
+      const existingDevice = await fetchDevice(input.deviceId, database);
+      const claimId = createId("claim");
+      const claimCode = createClaimCode();
+      const createdAtDate = new Date();
+      const createdAt = createdAtDate.toISOString();
+      const expiresAt = addHours(createdAtDate, input.expiresInHours ?? 72);
+
+      await database.pool.query(
+        `
+          INSERT INTO device_claims (
+            claim_id,
+            device_id,
+            tenant_id,
+            site_id,
+            profile_key,
+            display_name,
+            claim_code,
+            status,
+            created_by_user_id,
+            created_at,
+            expires_at,
+            cancelled_at,
+            claimed_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, NULL, NULL)
+          ON CONFLICT (device_id)
+          DO UPDATE SET
+            tenant_id = EXCLUDED.tenant_id,
+            site_id = EXCLUDED.site_id,
+            profile_key = EXCLUDED.profile_key,
+            display_name = EXCLUDED.display_name,
+            claim_code = EXCLUDED.claim_code,
+            status = 'pending',
+            created_by_user_id = EXCLUDED.created_by_user_id,
+            created_at = EXCLUDED.created_at,
+            expires_at = EXCLUDED.expires_at,
+            cancelled_at = NULL,
+            claimed_at = NULL
+        `,
+        [claimId, input.deviceId, site.tenant_id, site.site_id, input.profileKey, input.displayName, claimCode, userId, createdAt, expiresAt]
+      );
+
+      if (existingDevice) {
+        await database.pool.query(
+          `
+            UPDATE devices
+            SET
+              site_id = $2,
+              profile_key = $3,
+              display_name = $4,
+              updated_at = $5
+            WHERE device_id = $1
+          `,
+          [input.deviceId, site.site_id, input.profileKey, input.displayName, createdAt]
+        );
+      }
+
+      const createdClaim = await fetchDeviceClaimsBySite(site.site_id, database);
+      const match = createdClaim.find((claim) => claim.deviceId === input.deviceId && claim.claimCode === claimCode);
+
+      return (
+        match ?? {
+          claimId,
+          deviceId: input.deviceId,
+          tenantId: site.tenant_id,
+          tenantName: tenant.name,
+          siteId: site.site_id,
+          siteName: site.name,
+          profileKey: input.profileKey,
+          displayName: input.displayName,
+          claimCode,
+          status: "pending",
+          createdAt,
+          expiresAt,
+          claimedAt: null,
+          cancelledAt: null
+        }
+      );
+    },
+
+    async cancelDeviceClaim(userId: string, claimId: string) {
+      const claim = await fetchDeviceClaimById(claimId, database);
+      if (!claim) {
+        throw new Error("Device claim not found");
+      }
+
+      await requireSiteAdminAccess(userId, claim.siteId, database);
+      if (claim.status === "claimed") {
+        throw new Error("Claimed devices cannot be cancelled");
+      }
+
+      const cancelledAt = new Date().toISOString();
+      await database.pool.query(
+        `
+          UPDATE device_claims
+          SET
+            status = 'cancelled',
+            cancelled_at = $2
+          WHERE claim_id = $1
+        `,
+        [claimId, cancelledAt]
+      );
+
+      const cancelledClaim = await fetchDeviceClaimById(claimId, database);
+      if (!cancelledClaim) {
+        throw new Error("Device claim not found after cancellation");
+      }
+
+      return cancelledClaim;
+    },
+
+    async provisionClaim(input: ProvisionClaimInput): Promise<ProvisionClaimResult | null> {
+      const claim = await fetchDeviceClaimByCode(input.deviceId, input.claimCode.trim().toUpperCase(), database);
+      if (!claim) {
+        return null;
+      }
+
+      if (claim.status === "expired") {
+        throw new Error("Claim code has expired");
+      }
+
+      if (claim.status === "cancelled") {
+        throw new Error("Claim code has been cancelled");
+      }
+
+      if (claim.status !== "pending") {
+        return null;
+      }
+
+      const claimedAt = new Date().toISOString();
+      const existingDevice = await fetchDevice(input.deviceId, database);
+      const nextDisplayName = input.displayName?.trim() || claim.displayName;
+      const nextProfileKey = input.profileKey?.trim() || claim.profileKey;
+      const nextFirmwareVersion = input.currentVersion?.trim() || existingDevice?.firmware_version || "0.1.0-dev";
+      const nextOtaChannel = existingDevice?.ota_channel || "stable";
+
+      if (existingDevice) {
+        await database.pool.query(
+          `
+            UPDATE devices
+            SET
+              site_id = $2,
+              profile_key = $3,
+              display_name = $4,
+              status = 'offline',
+              firmware_version = $5,
+              updated_at = $6
+            WHERE device_id = $1
+          `,
+          [input.deviceId, claim.siteId, nextProfileKey, nextDisplayName, nextFirmwareVersion, claimedAt]
+        );
+      } else {
+        await database.pool.query(
+          `
+            INSERT INTO devices (
+              device_id,
+              site_id,
+              profile_key,
+              display_name,
+              running_status,
+              status,
+              firmware_version,
+              ota_channel,
+              updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          `,
+          [input.deviceId, claim.siteId, nextProfileKey, nextDisplayName, "commissioning", "offline", nextFirmwareVersion, nextOtaChannel, claimedAt]
+        );
+      }
+
+      await database.pool.query(
+        `
+          UPDATE device_claims
+          SET
+            status = 'claimed',
+            claimed_at = $2,
+            display_name = $3,
+            profile_key = $4
+          WHERE device_id = $1
+        `,
+        [input.deviceId, claimedAt, nextDisplayName, nextProfileKey]
+      );
+
+      return {
+        deviceId: input.deviceId,
+        tenantId: claim.tenantId,
+        siteId: claim.siteId,
+        profileKey: nextProfileKey,
+        displayName: nextDisplayName,
+        otaChannel: nextOtaChannel,
+        claimedAt
+      };
     },
 
     async listSiteDashboard(siteId: string): Promise<Dashboard | null> {

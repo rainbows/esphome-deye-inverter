@@ -7,6 +7,12 @@ vi.mock("react-chartjs-2", () => ({
   )
 }));
 
+vi.mock("qrcode", () => ({
+  default: {
+    toDataURL: vi.fn(async () => "data:image/png;base64,qr-demo")
+  }
+}));
+
 import { App } from "./App";
 
 afterEach(() => {
@@ -186,6 +192,25 @@ const otaSummaryPayload = {
   ]
 };
 
+const deviceClaimsPayload = [
+  {
+    claimId: "claim-001",
+    deviceId: "deye-gateway-03",
+    tenantId: "tenant-solar-ops",
+    tenantName: "Solar Ops Demo",
+    siteId: "site-bangkok-demo",
+    siteName: "Bangkok Pilot Fleet",
+    profileKey: "deye_hybrid_1p_lv",
+    displayName: "Installer Gateway",
+    claimCode: "ABCD-1234",
+    status: "pending",
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+    claimedAt: null,
+    cancelledAt: null
+  }
+];
+
 const historyPayload = {
   deviceId: "deye-gateway-01",
   window: "24h",
@@ -282,6 +307,47 @@ describe("App", () => {
             { status: 201 }
           )
         );
+      }
+
+      if (url.includes("/v1/admin/device-claims") && init?.method === "POST") {
+        if (url.includes("/cancel")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ...deviceClaimsPayload[0],
+                status: "cancelled",
+                cancelledAt: new Date().toISOString()
+              }),
+              { status: 200 }
+            )
+          );
+        }
+
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              claimId: "claim-created-001",
+              deviceId: "deye-gateway-77",
+              tenantId: "tenant-solar-ops",
+              tenantName: "Solar Ops Demo",
+              siteId: "site-bangkok-demo",
+              siteName: "Bangkok Pilot Fleet",
+              profileKey: "deye_hybrid_1p_lv",
+              displayName: "Installer Gateway 77",
+              claimCode: "ZXCV-7788",
+              status: "pending",
+              createdAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+              claimedAt: null,
+              cancelledAt: null
+            }),
+            { status: 201 }
+          )
+        );
+      }
+
+      if (url.includes("/v1/admin/device-claims")) {
+        return Promise.resolve(new Response(JSON.stringify(deviceClaimsPayload), { status: 200 }));
       }
 
       if (url.includes("/dashboard")) {
@@ -427,8 +493,7 @@ describe("App", () => {
     expect(screen.getAllByText("Grid").length).toBeGreaterThan(0);
     expect(screen.getByText("System Work Mode")).toBeInTheDocument();
     expect(screen.getByText("Battery Grid Charging")).toBeInTheDocument();
-    expect(screen.getByText("Firmware rollout manager")).toBeInTheDocument();
-    expect(screen.getByText("Device deployments")).toBeInTheDocument();
+    expect(screen.queryByText("Deploy firmware update")).not.toBeInTheDocument();
   });
 
   it("lets the user create a tenant from the admin panel", async () => {
@@ -464,6 +529,94 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create Site" }));
     expect(await screen.findByRole("heading", { name: "Create site" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add Site" })).toBeInTheDocument();
+  });
+
+  it("lets the user open the dedicated firmware deployment page", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Open Admin" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Admin" }));
+    expect(await screen.findByText("Admin Console")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Firmware Deploy" }));
+
+    expect(await screen.findByRole("heading", { name: "Deploy firmware update" })).toBeInTheDocument();
+    expect(screen.getByText("Release registry")).toBeInTheDocument();
+    expect(screen.getByText("Device deployments")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Assign To Device" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish Release" })).toBeInTheDocument();
+  });
+
+  it("lets the user generate a device claim code from admin", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Open Admin" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Admin" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Claim Device" }));
+
+    expect(await screen.findByRole("heading", { name: "Claim device" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Device ID"), {
+      target: { value: "deye-gateway-77" }
+    });
+    fireEvent.change(screen.getByLabelText("Display name"), {
+      target: { value: "Installer Gateway 77" }
+    });
+    fireEvent.change(screen.getByLabelText("Claim expiry"), {
+      target: { value: "168" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate Claim Code" }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining("/v1/admin/device-claims"),
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+
+    expect((await screen.findAllByText("ZXCV-7788")).length).toBeGreaterThan(0);
+    expect(await screen.findByText("QR-ready setup payload")).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/#installer-setup\?/)).toBeInTheDocument();
+  });
+
+  it("lets the user cancel a pending device claim from admin", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Open Admin" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Admin" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Claim Device" }));
+
+    expect(await screen.findByRole("heading", { name: "Claim device" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel claim deye-gateway-03" }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining("/v1/admin/device-claims/claim-001/cancel"),
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+  });
+
+  it("opens the installer setup page from a QR-style link without requiring dashboard navigation", async () => {
+    window.location.hash =
+      "#installer-setup?deviceId=deye-gateway-77&claimCode=ZXCV-7788&profileKey=deye_hybrid_1p_lv&cloudBaseUrl=http%3A%2F%2Flocalhost%3A3000&displayName=Installer%20Gateway%2077";
+
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Commission Installer Gateway 77" })).toBeInTheDocument();
+    expect(screen.getByText("Claim packet")).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/http:\/\/192\.168\.4\.1\/\?/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Local Gateway" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("http://192.168.4.1/?")
+    );
   });
 
   it("lets the user switch history categories and choose a day from the popup date picker", async () => {

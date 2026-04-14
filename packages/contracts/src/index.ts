@@ -104,6 +104,56 @@ export const createSiteSchema = z.object({
 });
 export type CreateSiteInput = z.infer<typeof createSiteSchema>;
 
+export const deviceClaimStatusSchema = z.enum(["pending", "claimed", "cancelled", "expired"]);
+export type DeviceClaimStatus = z.infer<typeof deviceClaimStatusSchema>;
+
+export const deviceClaimSchema = z.object({
+  claimId: z.string(),
+  deviceId: z.string(),
+  tenantId: z.string(),
+  tenantName: z.string(),
+  siteId: z.string(),
+  siteName: z.string(),
+  profileKey: z.string(),
+  displayName: z.string(),
+  claimCode: z.string(),
+  status: deviceClaimStatusSchema,
+  createdAt: z.string(),
+  expiresAt: z.string().nullable(),
+  claimedAt: z.string().nullable(),
+  cancelledAt: z.string().nullable()
+});
+export type DeviceClaim = z.infer<typeof deviceClaimSchema>;
+
+export const createDeviceClaimSchema = z.object({
+  siteId: z.string(),
+  deviceId: z.string().min(3).max(120),
+  profileKey: z.string().min(3).max(120),
+  displayName: z.string().min(2).max(120),
+  expiresInHours: z.number().int().min(1).max(336).default(72)
+});
+export type CreateDeviceClaimInput = z.infer<typeof createDeviceClaimSchema>;
+
+export const provisionClaimSchema = z.object({
+  deviceId: z.string().min(3).max(120),
+  claimCode: z.string().min(4).max(40),
+  profileKey: z.string().optional(),
+  displayName: z.string().optional(),
+  currentVersion: z.string().optional()
+});
+export type ProvisionClaimInput = z.infer<typeof provisionClaimSchema>;
+
+export const provisionClaimResultSchema = z.object({
+  deviceId: z.string(),
+  tenantId: z.string(),
+  siteId: z.string(),
+  profileKey: z.string(),
+  displayName: z.string(),
+  otaChannel: z.string(),
+  claimedAt: z.string()
+});
+export type ProvisionClaimResult = z.infer<typeof provisionClaimResultSchema>;
+
 export const stateMetricSchema = z.object({
   key: z.string(),
   label: z.string(),

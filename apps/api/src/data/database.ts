@@ -333,6 +333,56 @@ const MIGRATIONS: Migration[] = [
       ON sites (tenant_id, created_at DESC);
   `
     ]
+  },
+  {
+    version: "006_device_claims",
+    statements: [
+      `
+    CREATE TABLE IF NOT EXISTS device_claims (
+      claim_id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL UNIQUE,
+      tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id) ON DELETE CASCADE,
+      site_id TEXT NOT NULL REFERENCES sites(site_id) ON DELETE CASCADE,
+      profile_key TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      claim_code TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL,
+      created_by_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      claimed_at TIMESTAMPTZ
+    );
+  `,
+      `
+    CREATE INDEX IF NOT EXISTS idx_device_claims_site_created
+      ON device_claims (site_id, created_at DESC);
+  `,
+      `
+    CREATE INDEX IF NOT EXISTS idx_device_claims_status
+      ON device_claims (status, created_at DESC);
+  `
+    ]
+  },
+  {
+    version: "007_device_claim_lifecycle",
+    statements: [
+      `
+    ALTER TABLE device_claims
+      ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+  `,
+      `
+    ALTER TABLE device_claims
+      ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+  `,
+      `
+    UPDATE device_claims
+    SET expires_at = COALESCE(expires_at, created_at + INTERVAL '72 hours')
+    WHERE expires_at IS NULL;
+  `,
+      `
+    CREATE INDEX IF NOT EXISTS idx_device_claims_expires
+      ON device_claims (status, expires_at ASC);
+  `
+    ]
   }
 ];
 

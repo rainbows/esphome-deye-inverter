@@ -15,9 +15,10 @@ This folder contains the standalone ESP-IDF firmware scaffold for the Deye edge 
 - `main/deye_modbus_client.*`: register read helper that couples RTU framing to the UART transport
 - `main/deye_rs485_uart.*`: ESP-IDF UART/RS485 transport wrapper for half-duplex inverter reads
 - `main/deye_device_settings.*`: NVS-backed storage for Wi-Fi credentials, OTA base URL, OTA auto-apply policy, local device label, and local admin password
+- `main/deye_device_settings.*`: NVS-backed storage for Wi-Fi credentials, OTA base URL, claim code, claimed tenant/site scope, OTA auto-apply policy, local device label, and local admin password
 - `main/deye_wifi_manager.*`: AP/STA Wi-Fi runtime with local setup access point support
 - `main/deye_debug_state.*`: in-memory debug model for latest RS485 metrics, request frames, and error state
-- `main/deye_local_http.*`: local web UI and JSON APIs for setup, OTA checks, and RS485 debug
+- `main/deye_local_http.*`: local web UI and JSON APIs for setup, OTA checks, RS485 debug, and query-string prefill for installer handoff links
 - `main/deye_command_handler.*`: command request validation and safe single-register write pipeline
 - `main/deye_ota_client.*`: OTA assignment checker, status reporter, and HTTPS update trigger
 - `main/deye_mqtt_client.*`: MQTT connection, topic subscription, and command queue bridge
@@ -59,7 +60,10 @@ The generated catalog now includes:
 - batch decoder that maps read windows back into telemetry samples
 - local setup web UI on the ESP32 with:
   - login-protected local setup session
-  - Wi-Fi SSID/password form
+  - automatic nearby Wi-Fi scanning with selectable SSID list
+  - manual SSID fallback for hidden networks
+  - Wi-Fi password form
+  - claim-code entry and manual device-claim trigger
   - local admin password rotation
   - OTA base URL and channel configuration
   - OTA auto-apply toggle and manual install trigger

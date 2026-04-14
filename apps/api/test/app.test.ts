@@ -76,6 +76,178 @@ describe("API", () => {
     await app.close();
   });
 
+  it("creates a device claim and lets the device claim itself into the site", async () => {
+    const app = await createApp({ database: { mode: "memory" } });
+
+    const registerResponse = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: {
+        email: "installer@example.com",
+        password: "password123",
+        displayName: "Field Installer"
+      }
+    });
+
+    const cookie = registerResponse.cookies.find((entry) => entry.name === "deye_session");
+    expect(cookie?.value).toBeTruthy();
+
+    const tenantResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/tenants",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        name: "Installer Managed Fleet"
+      }
+    });
+    const tenantPayload = tenantResponse.json();
+
+    const siteResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/sites",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        tenantId: tenantPayload.tenantId,
+        name: "Hat Yai Solar Roof",
+        timezone: "Asia/Bangkok"
+      }
+    });
+    const sitePayload = siteResponse.json();
+
+    const claimResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/device-claims",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        siteId: sitePayload.siteId,
+        deviceId: "deye-gateway-99",
+        profileKey: "deye_hybrid_1p_lv",
+        displayName: "Installer Gateway 99"
+      }
+    });
+
+    expect(claimResponse.statusCode).toBe(201);
+    const claimPayload = claimResponse.json();
+    expect(claimPayload.status).toBe("pending");
+    expect(claimPayload.claimCode).toBeTruthy();
+
+    const listClaimsResponse = await app.inject({
+      method: "GET",
+      url: `/v1/admin/device-claims?siteId=${sitePayload.siteId}`,
+      cookies: { deye_session: cookie?.value ?? "" }
+    });
+    expect(listClaimsResponse.statusCode).toBe(200);
+    expect(listClaimsResponse.json()).toHaveLength(1);
+
+    const provisionResponse = await app.inject({
+      method: "POST",
+      url: "/v1/provision/claim",
+      payload: {
+        deviceId: "deye-gateway-99",
+        claimCode: claimPayload.claimCode,
+        profileKey: "deye_hybrid_1p_lv",
+        displayName: "Installer Gateway 99",
+        currentVersion: "0.2.3"
+      }
+    });
+
+    expect(provisionResponse.statusCode).toBe(201);
+    const provisionPayload = provisionResponse.json();
+    expect(provisionPayload.siteId).toBe(sitePayload.siteId);
+    expect(provisionPayload.deviceId).toBe("deye-gateway-99");
+
+    const stateResponse = await app.inject({
+      method: "GET",
+      url: "/v1/devices/deye-gateway-99/state"
+    });
+
+    expect(stateResponse.statusCode).toBe(200);
+    expect(stateResponse.json().displayName).toBe("Installer Gateway 99");
+
+    await app.close();
+  });
+
+  it("cancels a pending device claim and blocks provisioning after expiry or cancellation", async () => {
+    const app = await createApp({ database: { mode: "memory" } });
+
+    const registerResponse = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: {
+        email: "claim-admin@example.com",
+        password: "password123",
+        displayName: "Claim Admin"
+      }
+    });
+
+    const cookie = registerResponse.cookies.find((entry) => entry.name === "deye_session");
+    expect(cookie?.value).toBeTruthy();
+
+    const tenantResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/tenants",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        name: "Claim Lifecycle Tenant"
+      }
+    });
+    const tenantPayload = tenantResponse.json();
+
+    const siteResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/sites",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        tenantId: tenantPayload.tenantId,
+        name: "Claim Lifecycle Site",
+        timezone: "Asia/Bangkok"
+      }
+    });
+    const sitePayload = siteResponse.json();
+
+    const claimResponse = await app.inject({
+      method: "POST",
+      url: "/v1/admin/device-claims",
+      cookies: { deye_session: cookie?.value ?? "" },
+      payload: {
+        siteId: sitePayload.siteId,
+        deviceId: "deye-gateway-cancel",
+        profileKey: "deye_hybrid_1p_lv",
+        displayName: "Cancel Me",
+        expiresInHours: 24
+      }
+    });
+
+    expect(claimResponse.statusCode).toBe(201);
+    const claimPayload = claimResponse.json();
+    expect(claimPayload.expiresAt).toBeTruthy();
+
+    const cancelResponse = await app.inject({
+      method: "POST",
+      url: `/v1/admin/device-claims/${claimPayload.claimId}/cancel`,
+      cookies: { deye_session: cookie?.value ?? "" }
+    });
+
+    expect(cancelResponse.statusCode).toBe(200);
+    expect(cancelResponse.json().status).toBe("cancelled");
+    expect(cancelResponse.json().cancelledAt).toBeTruthy();
+
+    const provisionResponse = await app.inject({
+      method: "POST",
+      url: "/v1/provision/claim",
+      payload: {
+        deviceId: "deye-gateway-cancel",
+        claimCode: claimPayload.claimCode,
+        profileKey: "deye_hybrid_1p_lv"
+      }
+    });
+
+    expect(provisionResponse.statusCode).toBe(422);
+    expect(provisionResponse.json().message).toContain("cancelled");
+
+    await app.close();
+  });
+
   it("returns the dashboard for the seeded site", async () => {
     const app = await createApp({ database: { mode: "memory" } });
     const response = await app.inject({

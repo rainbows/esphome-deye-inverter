@@ -4,7 +4,10 @@ import {
   type AuthSession,
   commandListSchema,
   authSessionSchema,
+  createDeviceClaimSchema,
   type CreateCommandInput,
+  type CreateDeviceClaimInput,
+  deviceClaimSchema,
   createSiteSchema,
   createTenantSchema,
   dashboardSchema,
@@ -120,6 +123,24 @@ export function createTenant(input: { name: string }) {
 
 export function createSite(input: { tenantId: string; name: string; timezone: string }) {
   return request<AdminSite>("/v1/admin/sites", { method: "POST", body: JSON.stringify(createSiteSchema.parse(input)) });
+}
+
+export function listDeviceClaims(siteId: string) {
+  return request(`/v1/admin/device-claims?siteId=${encodeURIComponent(siteId)}`, undefined, (input) =>
+    deviceClaimSchema.array().parse(input)
+  );
+}
+
+export function createDeviceClaim(input: CreateDeviceClaimInput) {
+  return request("/v1/admin/device-claims", { method: "POST", body: JSON.stringify(createDeviceClaimSchema.parse(input)) }, (payload) =>
+    deviceClaimSchema.parse(payload)
+  );
+}
+
+export function cancelDeviceClaim(claimId: string) {
+  return request(`/v1/admin/device-claims/${encodeURIComponent(claimId)}/cancel`, { method: "POST" }, (payload) =>
+    deviceClaimSchema.parse(payload)
+  );
 }
 
 export function getFirmwareReleases(profileKey?: string, channel?: string) {

@@ -13,6 +13,22 @@ static esp_mqtt_client_handle_t CLIENT = NULL;
 static bool CONNECTED = false;
 static QueueHandle_t COMMAND_QUEUE = NULL;
 static deye_topic_scope_t SCOPE = {0};
+static const deye_device_settings_t *SETTINGS = NULL;
+
+static const char *scope_value(const char *override, const char *fallback) {
+  return (override != NULL && override[0] != '\0') ? override : fallback;
+}
+
+static void refresh_scope(const deye_agent_config_t *config, const deye_device_settings_t *settings) {
+  if (config == NULL) {
+    return;
+  }
+
+  SETTINGS = settings;
+  SCOPE.tenant_id = scope_value(settings != NULL ? settings->tenant_id : NULL, config->scope.tenant_id);
+  SCOPE.site_id = scope_value(settings != NULL ? settings->site_id : NULL, config->scope.site_id);
+  SCOPE.device_id = config->scope.device_id;
+}
 
 static void subscribe_runtime_topics(void) {
   if (CLIENT == NULL) {
@@ -58,18 +74,18 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
   }
 }
 
-esp_err_t deye_mqtt_client_init(const deye_agent_config_t *config) {
+esp_err_t deye_mqtt_client_init(const deye_agent_config_t *config, const deye_device_settings_t *settings) {
   if (config == NULL || config->mqtt.broker_url == NULL) {
     return ESP_ERR_INVALID_ARG;
   }
 
   if (CLIENT != NULL) {
+    refresh_scope(config, settings);
+    subscribe_runtime_topics();
     return ESP_OK;
   }
 
-  SCOPE.tenant_id = config->scope.tenant_id;
-  SCOPE.site_id = config->scope.site_id;
-  SCOPE.device_id = config->scope.device_id;
+  refresh_scope(config, settings);
 
   if (COMMAND_QUEUE == NULL) {
     COMMAND_QUEUE = xQueueCreate(8, sizeof(deye_mqtt_command_message_t));
@@ -88,12 +104,21 @@ esp_err_t deye_mqtt_client_init(const deye_agent_config_t *config) {
   return esp_mqtt_client_start(CLIENT);
 }
 
+void deye_mqtt_client_apply_runtime_scope(const deye_agent_config_t *config, const deye_device_settings_t *settings) {
+  refresh_scope(config, settings);
+
+  if (CONNECTED) {
+    subscribe_runtime_topics();
+  }
+}
+
 bool deye_mqtt_client_is_connected(void) {
   return CONNECTED;
 }
 
 esp_err_t deye_mqtt_client_publish(
   const deye_agent_config_t *config,
+  const deye_device_settings_t *settings,
   const char *channel,
   const char *message_type,
   const char *payload,
@@ -110,8 +135,8 @@ esp_err_t deye_mqtt_client_publish(
 
   char topic[128] = {0};
   const deye_topic_scope_t scope = {
-    .tenant_id = config->scope.tenant_id,
-    .site_id = config->scope.site_id,
+    .tenant_id = scope_value(settings != NULL ? settings->tenant_id : NULL, config->scope.tenant_id),
+    .site_id = scope_value(settings != NULL ? settings->site_id : NULL, config->scope.site_id),
     .device_id = config->scope.device_id
   };
 
@@ -123,24 +148,24 @@ esp_err_t deye_mqtt_client_publish(
   return message_id >= 0 ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t deye_mqtt_client_publish_raw(const deye_agent_config_t *config, const char *payload) {
-  return deye_mqtt_client_publish(config, "telemetry", "raw", payload, 1, 0);
+esp_err_t deye_mqtt_client_publish_raw(const deye_agent_config_t *config, const deye_device_settings_t *settings, const char *payload) {
+  return deye_mqtt_client_publish(config, settings, "telemetry", "raw", payload, 1, 0);
 }
 
-esp_err_t deye_mqtt_client_publish_state(const deye_agent_config_t *config, const char *payload) {
-  return deye_mqtt_client_publish(config, "telemetry", "state", payload, 1, 1);
+esp_err_t deye_mqtt_client_publish_state(const deye_agent_config_t *config, const deye_device_settings_t *settings, const char *payload) {
+  return deye_mqtt_client_publish(config, settings, "telemetry", "state", payload, 1, 1);
 }
 
-esp_err_t deye_mqtt_client_publish_status(const deye_agent_config_t *config, const char *payload) {
-  return deye_mqtt_client_publish(config, "event", "status", payload, 1, 1);
+esp_err_t deye_mqtt_client_publish_status(const deye_agent_config_t *config, const deye_device_settings_t *settings, const char *payload) {
+  return deye_mqtt_client_publish(config, settings, "event", "status", payload, 1, 1);
 }
 
-esp_err_t deye_mqtt_client_publish_command_ack(const deye_agent_config_t *config, const char *payload) {
-  return deye_mqtt_client_publish(config, "command", "ack", payload, 1, 0);
+esp_err_t deye_mqtt_client_publish_command_ack(const deye_agent_config_t *config, const deye_device_settings_t *settings, const char *payload) {
+  return deye_mqtt_client_publish(config, settings, "command", "ack", payload, 1, 0);
 }
 
-esp_err_t deye_mqtt_client_publish_command_result(const deye_agent_config_t *config, const char *payload) {
-  return deye_mqtt_client_publish(config, "command", "result", payload, 1, 0);
+esp_err_t deye_mqtt_client_publish_command_result(const deye_agent_config_t *config, const deye_device_settings_t *settings, const char *payload) {
+  return deye_mqtt_client_publish(config, settings, "command", "result", payload, 1, 0);
 }
 
 bool deye_mqtt_client_take_command(deye_mqtt_command_message_t *out_message, TickType_t timeout_ticks) {

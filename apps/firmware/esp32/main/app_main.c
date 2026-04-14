@@ -311,13 +311,5 @@ void app_main(void) {
   log_payload_preview();
   ESP_ERROR_CHECK(deye_local_http_start(deye_agent_config_default(), &DEVICE_SETTINGS, FIRMWARE_VERSION));
   ESP_LOGI(TAG, "Local management UI ready at http://192.168.4.1/");
-  ESP_ERROR_CHECK(
-    deye_runtime_agent_start(
-      deye_agent_config_default(),
-      &DEVICE_SETTINGS,
-      &deye_hybrid_1p_lv_profile,
-      FIRMWARE_VERSION
-    )
-  );
-  ESP_LOGI(TAG, "Background polling, MQTT publish, and OTA policy tasks started");
+  ESP_LOGI(TAG, "Runtime agent disabled for Wi-Fi scanning debug mode");
 }

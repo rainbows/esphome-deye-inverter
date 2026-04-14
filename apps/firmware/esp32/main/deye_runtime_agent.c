@@ -26,6 +26,8 @@
 #define DEYE_RUNTIME_DECODED_CAPACITY 192
 #define DEYE_RUNTIME_WORD_BUFFER_CAPACITY 64
 #define DEYE_RUNTIME_STATUS_INTERVAL_MS (60 * 1000)
+#define DEYE_RUNTIME_BATCH_YIELD_MS 10
+#define DEYE_RUNTIME_WORKER_CORE 1
 
 static const char *TAG = "deye-runtime";
 
@@ -44,6 +46,7 @@ typedef struct {
   bool mqtt_started;
   bool rs485_ready;
   bool mqtt_was_connected;
+  bool command_task_started;
   TickType_t last_status_tick;
   SemaphoreHandle_t transport_lock;
 } deye_runtime_context_t;
@@ -78,7 +81,7 @@ static esp_err_t publish_status_event(deye_runtime_context_t *context, const cha
     return ESP_ERR_NO_MEM;
   }
 
-  esp_err_t error = deye_mqtt_client_publish_status(context->config, payload);
+  esp_err_t error = deye_mqtt_client_publish_status(context->config, context->settings, payload);
   free(payload);
 
   if (error == ESP_OK) {
@@ -144,6 +147,9 @@ static size_t read_batch_window(
     total_read += word_count;
     current_address = (uint16_t)(current_address + request_count);
     remaining = (uint16_t)(remaining - request_count);
+
+    // Let the scheduler service Wi-Fi and system tasks between Modbus windows.
+    vTaskDelay(pdMS_TO_TICKS(DEYE_RUNTIME_BATCH_YIELD_MS));
   }
 
   return total_read;
@@ -199,6 +205,7 @@ static size_t collect_metric_samples(
     }
 
     decoded_count += next_count;
+    vTaskDelay(pdMS_TO_TICKS(DEYE_RUNTIME_BATCH_YIELD_MS));
   }
 
   return decoded_count;
@@ -232,7 +239,7 @@ static void publish_metric_snapshots(
   );
 
   if (raw_payload != NULL) {
-    esp_err_t publish_error = deye_mqtt_client_publish_raw(context->config, raw_payload);
+    esp_err_t publish_error = deye_mqtt_client_publish_raw(context->config, context->settings, raw_payload);
     if (publish_error != ESP_OK) {
       ESP_LOGW(TAG, "MQTT raw publish failed: %s", esp_err_to_name(publish_error));
     }
@@ -242,7 +249,7 @@ static void publish_metric_snapshots(
   char *state_payload =
     deye_telemetry_build_state_json(context->profile->profile_key, sent_at, context->publish_samples, decoded_count);
   if (state_payload != NULL) {
-    esp_err_t publish_error = deye_mqtt_client_publish_state(context->config, state_payload);
+    esp_err_t publish_error = deye_mqtt_client_publish_state(context->config, context->settings, state_payload);
     if (publish_error != ESP_OK) {
       ESP_LOGW(TAG, "MQTT state publish failed: %s", esp_err_to_name(publish_error));
     }
@@ -256,6 +263,7 @@ static void command_task(void *argument) {
   while (true) {
     deye_mqtt_command_message_t message = {0};
     if (!deye_mqtt_client_take_command(&message, pdMS_TO_TICKS(1000))) {
+      vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
 
@@ -274,7 +282,7 @@ static void command_task(void *argument) {
 
     char *ack_payload = deye_command_build_ack_json(&request, accepted, accepted ? NULL : result.reason, device_time);
     if (ack_payload != NULL) {
-      esp_err_t ack_error = deye_mqtt_client_publish_command_ack(context->config, ack_payload);
+      esp_err_t ack_error = deye_mqtt_client_publish_command_ack(context->config, context->settings, ack_payload);
       if (ack_error != ESP_OK) {
         ESP_LOGW(TAG, "MQTT command ack publish failed: %s", esp_err_to_name(ack_error));
       }
@@ -285,7 +293,7 @@ static void command_task(void *argument) {
       deye_time_now_iso8601(device_time, sizeof(device_time));
       char *result_payload = deye_command_build_result_json(&request, &result, device_time);
       if (result_payload != NULL) {
-        esp_err_t publish_error = deye_mqtt_client_publish_command_result(context->config, result_payload);
+        esp_err_t publish_error = deye_mqtt_client_publish_command_result(context->config, context->settings, result_payload);
         if (publish_error != ESP_OK) {
           ESP_LOGW(TAG, "MQTT command result publish failed: %s", esp_err_to_name(publish_error));
         }
@@ -315,7 +323,7 @@ static void command_task(void *argument) {
     deye_time_now_iso8601(device_time, sizeof(device_time));
     char *result_payload = deye_command_build_result_json(&request, &result, device_time);
     if (result_payload != NULL) {
-      esp_err_t publish_error = deye_mqtt_client_publish_command_result(context->config, result_payload);
+      esp_err_t publish_error = deye_mqtt_client_publish_command_result(context->config, context->settings, result_payload);
       if (publish_error != ESP_OK) {
         ESP_LOGW(TAG, "MQTT command result publish failed: %s", esp_err_to_name(publish_error));
       }
@@ -331,14 +339,35 @@ static void command_task(void *argument) {
 
 static void poll_task(void *argument) {
   deye_runtime_context_t *context = (deye_runtime_context_t *)argument;
-  deye_decoded_sample_t decoded_samples[DEYE_RUNTIME_DECODED_CAPACITY] = {0};
+  deye_decoded_sample_t *decoded_samples =
+    calloc(DEYE_RUNTIME_DECODED_CAPACITY, sizeof(deye_decoded_sample_t));
+
+  if (decoded_samples == NULL) {
+    ESP_LOGE(TAG, "Failed to allocate decoded sample buffer");
+    vTaskDelete(NULL);
+    return;
+  }
 
   while (true) {
     const deye_wifi_status_t *wifi = deye_wifi_manager_status();
 
+    if (deye_wifi_manager_scan_in_progress()) {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+
     if (!context->mqtt_started && wifi->station_connected) {
-      if (deye_mqtt_client_init(context->config) == ESP_OK) {
+      if (deye_mqtt_client_init(context->config, context->settings) == ESP_OK) {
         context->mqtt_started = true;
+        if (!context->command_task_started) {
+          BaseType_t command_task_created =
+            xTaskCreatePinnedToCore(command_task, "deye_cmd", 8192, context, 3, NULL, DEYE_RUNTIME_WORKER_CORE);
+          if (command_task_created == pdPASS) {
+            context->command_task_started = true;
+          } else {
+            ESP_LOGW(TAG, "Failed to start command task");
+          }
+        }
       }
     }
 
@@ -353,7 +382,7 @@ static void poll_task(void *argument) {
       }
     }
 
-    memset(decoded_samples, 0, sizeof(decoded_samples));
+    memset(decoded_samples, 0, sizeof(deye_decoded_sample_t) * DEYE_RUNTIME_DECODED_CAPACITY);
     const size_t decoded_count = collect_metric_samples(context, decoded_samples, DEYE_RUNTIME_DECODED_CAPACITY);
     if (decoded_count == 0) {
       vTaskDelay(pdMS_TO_TICKS(context->config->rs485.poll_interval_ms));
@@ -438,11 +467,12 @@ esp_err_t deye_runtime_agent_start(
     (unsigned)CONTEXT.batch_count
   );
 
-  BaseType_t poll_task_created = xTaskCreate(poll_task, "deye_poll", 8192, &CONTEXT, 5, NULL);
-  BaseType_t command_task_created = xTaskCreate(command_task, "deye_cmd", 8192, &CONTEXT, 5, NULL);
-  BaseType_t ota_task_created = xTaskCreate(ota_task, "deye_ota", 6144, &CONTEXT, 4, NULL);
+  BaseType_t poll_task_created =
+    xTaskCreatePinnedToCore(poll_task, "deye_poll", 12288, &CONTEXT, 3, NULL, DEYE_RUNTIME_WORKER_CORE);
+  BaseType_t ota_task_created =
+    xTaskCreatePinnedToCore(ota_task, "deye_ota", 6144, &CONTEXT, 2, NULL, DEYE_RUNTIME_WORKER_CORE);
 
-  if (poll_task_created != pdPASS || command_task_created != pdPASS || ota_task_created != pdPASS) {
+  if (poll_task_created != pdPASS || ota_task_created != pdPASS) {
     return ESP_FAIL;
   }
 

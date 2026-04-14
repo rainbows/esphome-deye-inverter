@@ -192,7 +192,8 @@ The repository now includes a runnable Postgres-backed API prototype for local d
 - `apps/api/src/mqtt-worker.ts` now subscribes to `pv/v1/+/+/+/telemetry/raw` and maps broker messages into the same ingest store path
 - numeric telemetry updates `1m` and `15m` rollup tables so longer history windows can query aggregated data from the production path
 - auth now includes email/password sessions plus Google ID-token login for the web dashboard
-- the web app includes an admin loop for creating tenants and sites from the signed-in operator session
+- the web app includes dedicated admin pages for tenant creation, site creation, and firmware deployment from the signed-in operator session
+- the platform now includes a first-pass device claim flow spanning admin-generated claim codes, claim expiry/cancellation, QR-ready installer payloads, `/v1/provision/claim`, and the ESP32 local setup UI
 - API tests still use an isolated in-memory Postgres adapter via `pg-mem`
 - runtime env files such as `.env` and `deploy/production.env` are intentionally gitignored to reduce accidental secret commits
 - `.github/workflows/platform-stack-smoke.yml` runs the same full-stack MQTT smoke path in CI for changes targeting `main`
@@ -222,4 +223,5 @@ Useful commands:
 - [Database Schema](./DATABASE_SCHEMA.md)
 - [Schema SQL](./schema.sql)
 - [API Blueprint](./API_BLUEPRINT.md)
+- [Device Onboarding](./DEVICE_ONBOARDING.md)
 - [Edge Firmware Blueprint](./EDGE_FIRMWARE.md)
