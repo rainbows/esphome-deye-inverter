@@ -28,6 +28,7 @@ sensor:
     address: 167
     unit_of_measurement: "W"
     device_class: power
+    state_class: measurement
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -41,6 +42,7 @@ sensor:
     address: 168
     unit_of_measurement: "W"
     device_class: power
+    state_class: measurement
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -54,6 +56,7 @@ sensor:
     address: 169
     unit_of_measurement: "W"
     device_class: power
+    state_class: measurement
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -213,6 +216,7 @@ sensor:
     address: 170
     unit_of_measurement: "W"
     device_class: power
+    state_class: measurement
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -226,6 +230,7 @@ sensor:
     address: 171
     unit_of_measurement: "W"
     device_class: power
+    state_class: measurement
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -239,6 +244,7 @@ sensor:
     address: 172
     unit_of_measurement: "W"
     device_class: power
+    state_class: measurement
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
