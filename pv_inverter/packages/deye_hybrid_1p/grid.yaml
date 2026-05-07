@@ -28,6 +28,7 @@ sensor:
     address: 167
     unit_of_measurement: "W"
     device_class: power
+    state_class: "measurement"
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -41,6 +42,7 @@ sensor:
     address: 168
     unit_of_measurement: "W"
     device_class: power
+    state_class: "measurement"
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -54,6 +56,7 @@ sensor:
     address: 169
     unit_of_measurement: "W"
     device_class: power
+    state_class: "measurement"
     accuracy_decimals: 0
     value_type: S_WORD
     filters:
@@ -331,11 +334,12 @@ number:
     unit_of_measurement: "V"
     device_class: voltage
     entity_category: config
-    register_type: holding
+    register_type: holding    
     min_value: 100
     max_value: 290
     step: 1
     address: 287
+    multiply: 10    
     value_type: U_WORD
     mode: box
     icon: "mdi:sine-wave"
@@ -353,6 +357,7 @@ number:
     max_value: 290
     step: 1
     address: 288
+    multiply: 10    
     value_type: U_WORD
     mode: box
     icon: "mdi:sine-wave"
@@ -370,6 +375,7 @@ number:
     max_value: 65
     step: 1
     address: 289
+    multiply: 100
     value_type: U_WORD
     mode: box
     icon: "mdi:sine-wave"
@@ -387,6 +393,7 @@ number:
     max_value: 65
     step: 1
     address: 290
+    multiply: 100
     value_type: U_WORD
     mode: box
     icon: "mdi:sine-wave"
